@@ -68,6 +68,16 @@ plan:
     - id: 1
       transactions:
         - contract-call:
+            contract-id: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.staking-reward-v1
+            expected-sender: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA
+            method: update-reward-params
+            parameters:
+              - "0"
+              - "-1"
+              - "u99999999"
+              - "u0"
+            cost: 50000
+        - contract-call:
             contract-id: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.liquidity-provider-v1
             expected-sender: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA
             method: initialize
