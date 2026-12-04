@@ -1,0 +1,19 @@
+---
+id: 0
+name: Production USDCx smoke 6 (LP deposit 19 USDCx)
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.liquidity-provider-v1
+            expected-sender: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA
+            method: deposit
+            parameters:
+              - u19000000
+              - "'SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA"
+            cost: 100000
+      epoch: "4.0"
