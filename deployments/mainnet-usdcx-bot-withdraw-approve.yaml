@@ -1,0 +1,18 @@
+---
+id: 0
+name: USDCx liquidation bot sBTC rotation approval
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SP1FZP8GAV6CQEG7DQGK1SVB6N4ZNSKHHZ4HTBTR8.governance
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: approve
+            parameters:
+              - "0xd408746fc9eadd7aabb3499c33c69af710215161b6a12d2abbd23f05d64efc3c"
+            cost: 100000
+      epoch: "4.0"

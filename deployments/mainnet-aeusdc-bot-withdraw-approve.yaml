@@ -1,0 +1,18 @@
+---
+id: 0
+name: aeUSDC liquidation bot sBTC rotation approval
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SP2931FY8PJBFHWGHHQ64YA1NR4XAA0NB469BKWZR.governance
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: approve
+            parameters:
+              - "0x8aa718701315c16785d7261e339592ec0ca41705268e5ead37df5805e19c7b4c"
+            cost: 100000
+      epoch: "4.0"

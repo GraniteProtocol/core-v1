@@ -1,0 +1,39 @@
+---
+id: 0
+name: Production USDCx wave 1 authorizations execute
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: execute
+            parameters:
+              - "0x70eb042ca0ebd178d78ffe099c3666fa7c03f66b242264dbc1b2be56b4047105"
+            cost: 100000
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: execute
+            parameters:
+              - "0x7e674e9bc08fc470e467ac4fd8831b6d4ff2e47a369aacfa0eead15fe57e767e"
+            cost: 100000
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: execute
+            parameters:
+              - "0x0dfb09e44d013053050c8daab3746dc29335e8d5bb3bd763887cb9ef957dfd74"
+            cost: 100000
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: execute
+            parameters:
+              - "0xbfb523a148498bed08ed1c735784220e0bf90bf546b13e8ba2adba2700d217aa"
+            cost: 100000
+      epoch: "4.0"

@@ -1,0 +1,18 @@
+---
+id: 0
+name: Production USDCx flash-loan whitelist approval (new bot liquidator)
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: approve
+            parameters:
+              - "0xef1a55018dabfc5738a9a9d68e635b3e1279421bf31590df6effd43476f74e51"
+            cost: 100000
+      epoch: "4.0"
