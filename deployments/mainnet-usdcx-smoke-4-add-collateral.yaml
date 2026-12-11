@@ -1,0 +1,20 @@
+---
+id: 0
+name: Production USDCx smoke 4 (add 40000 sats sBTC collateral)
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.borrower-v1
+            expected-sender: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA
+            method: add-collateral
+            parameters:
+              - "'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token"
+              - u40000
+              - none
+            cost: 100000
+      epoch: "4.0"
