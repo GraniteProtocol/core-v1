@@ -1,0 +1,20 @@
+---
+id: 0
+name: Production USDCx smoke 2 (borrow 1 USDCx against sBTC)
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.borrower-v1
+            expected-sender: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA
+            method: borrow
+            parameters:
+              - "0x2a22999af275f6a034ba52415870eab46303d3a7b73b0db1dcd72ed8e7ca827bba2f0ee637714860d282952f5a357abb4664383f606dc9dacf5ac3b1b080cf00169f2a3700003693c7d375000661cfdc55d0c00402000000010300000004b22c34f1fe04fff803001b0000000703000000000005f56e1d04fff803000e"
+              - u1000000
+              - none
+            cost: 100000
+      epoch: "4.0"

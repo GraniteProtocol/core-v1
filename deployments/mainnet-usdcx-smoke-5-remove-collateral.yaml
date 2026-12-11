@@ -1,0 +1,21 @@
+---
+id: 0
+name: Production USDCx smoke 5 (remove 40000 sats sBTC collateral)
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.borrower-v1
+            expected-sender: SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA
+            method: remove-collateral
+            parameters:
+              - "0x2a22999a9cf68cf71f07bc7dd64cf9c6520a1f101a9954d10303fd03000a9df7c413dfdf413743c74aef5f9305e4d549d5390cc5d02dfce01cd2830c2b9c0e0c02c014b800003693c7d375000661d037693ec00402000000010300000004a894fce9ba04fff803001b0000000703000000000005f57e7f04fff803000e"
+              - "'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token"
+              - u40000
+              - none
+            cost: 100000
+      epoch: "4.0"

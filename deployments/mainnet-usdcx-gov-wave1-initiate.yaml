@@ -1,0 +1,55 @@
+---
+id: 0
+name: Production USDCx wave 1 initiate (authorise the fresh mutators and hand over governance)
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: initiate-proposal-to-update-allowed-contract
+            parameters:
+              - "u14"
+              - "'SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.borrower-v1"
+              - "u110000"
+            cost: 100000
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: initiate-proposal-to-update-allowed-contract
+            parameters:
+              - "u14"
+              - "'SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.liquidator-v1"
+              - "u110000"
+            cost: 100000
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: initiate-proposal-to-update-allowed-contract
+            parameters:
+              - "u14"
+              - "'SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.liquidity-provider-v1"
+              - "u110000"
+            cost: 100000
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: initiate-proposal-to-update-allowed-contract
+            parameters:
+              - "u14"
+              - "'SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.staking-v1"
+              - "u110000"
+            cost: 100000
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: initiate-proposal-to-update-governance
+            parameters:
+              - "'SPKTHRSZ391RQAJB5X1SJAZF97KZ37MBRCM43DPA.governance-v1"
+              - "u110000"
+            cost: 100000
+      epoch: "4.0"

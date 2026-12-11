@@ -1,0 +1,18 @@
+---
+id: 0
+name: Production USDCx governance handover execute
+network: mainnet
+stacks-node: "https://api.hiro.so"
+bitcoin-node: "http://blockstack:blockstacksystem@bitcoin.blockstack.com:8332"
+plan:
+  batches:
+    - id: 0
+      transactions:
+        - contract-call:
+            contract-id: SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0.governance-v1
+            expected-sender: SPTXMEW26M54HX1ZXF6VN7QKK4XES1038ERD40T5
+            method: execute
+            parameters:
+              - "0xa709b467d7709ae9fd152ffd1cdf456f787f8a6039fe2c10952c8331dee4a833"
+            cost: 100000
+      epoch: "4.0"
