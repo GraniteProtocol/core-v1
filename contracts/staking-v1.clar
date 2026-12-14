@@ -128,17 +128,19 @@
     )
 ))
 
-;; staked-lp-tokens * total-lp-tokens / total-staked-lp-tokens
+;; An exit is paid from the LP tokens the contract holds now, so it is priced on
+;; materialized backing only: floor(staked-lp-tokens * active / total supply).
+;; Zero supply and zero active backing both pay zero; there is no 1:1 fallback.
 (define-read-only (convert-to-lp-tokens (staked-lp-tokens uint) (round-up bool))
   (let (
       (total-staked-lp-tokens (ft-get-supply staked-lp-token))
-      (total-lp-tokens (get-effective-lp-tokens-staked))
+      (active-lp-tokens (var-get total-lp-tokens-staked))
     )
     (if (is-eq total-staked-lp-tokens u0)
       u0
-      (if (is-eq total-lp-tokens u0)
-        staked-lp-tokens
-        (contract-call? .math-v1 divide round-up (* staked-lp-tokens total-lp-tokens) total-staked-lp-tokens)
+      (if (is-eq active-lp-tokens u0)
+        u0
+        (contract-call? .math-v1 divide round-up (* staked-lp-tokens active-lp-tokens) total-staked-lp-tokens)
       )
     )
 ))
@@ -223,30 +225,32 @@
     (try! (check-active-accounting))
     (try! (accrue-interest))
     (let (
-        (effective-lp-tokens (get-effective-lp-tokens-staked))
+        (total-staked-lp-tokens (ft-get-supply staked-lp-token))
+        (active-lp-tokens (var-get total-lp-tokens-staked))
+        (zero-supply (is-eq total-staked-lp-tokens u0))
+        ;; At zero supply the entrant is minted 1:1; only materialized backing
+        ;; is minted to the dead shares. Unmaterialized interest is not backed.
+        (staked-lp-tokens-to-mint (if zero-supply
+          lp-tokens
+          (convert-to-staked-lp-tokens lp-tokens false)))
       )
-      ;; Zero supply with backing: the dead shares own the unowned backing at 1:1.
-      (try! (if (and (is-eq (ft-get-supply staked-lp-token) u0) (> effective-lp-tokens u0))
-        (ft-mint? staked-lp-token effective-lp-tokens NULL_ADDRESS)
+      (try! (if (and zero-supply (> active-lp-tokens u0))
+        (ft-mint? staked-lp-token active-lp-tokens NULL_ADDRESS)
         (ok true)
       ))
-      (let (
-          (staked-lp-tokens-to-mint (convert-to-staked-lp-tokens lp-tokens false))
-        )
-        (asserts! (> lp-tokens u0) ERR-ZERO-LP-TOKEN-STAKE)
-        (asserts! (var-get initialized) ERR-NOT-INITIALIZED)
-        (asserts! (> staked-lp-tokens-to-mint u0) ERR-ZERO-STAKED-LP-TOKENS-MINTED)
-        (try! (contract-call? .state-v1 transfer lp-tokens contract-caller (as-contract contract-caller) none))
-        (try! (ft-mint? staked-lp-token staked-lp-tokens-to-mint contract-caller))
-        (var-set total-lp-tokens-staked (+ (var-get total-lp-tokens-staked) lp-tokens))
-        (print {
-          sender: contract-caller,
-          lp-tokens: lp-tokens,
-          staked-lp-tokens: staked-lp-tokens-to-mint,
-          action: "lp-token-staked"
-        })
-        SUCCESS
-      )
+      (asserts! (> lp-tokens u0) ERR-ZERO-LP-TOKEN-STAKE)
+      (asserts! (var-get initialized) ERR-NOT-INITIALIZED)
+      (asserts! (> staked-lp-tokens-to-mint u0) ERR-ZERO-STAKED-LP-TOKENS-MINTED)
+      (try! (contract-call? .state-v1 transfer lp-tokens contract-caller (as-contract contract-caller) none))
+      (try! (ft-mint? staked-lp-token staked-lp-tokens-to-mint contract-caller))
+      (var-set total-lp-tokens-staked (+ (var-get total-lp-tokens-staked) lp-tokens))
+      (print {
+        sender: contract-caller,
+        lp-tokens: lp-tokens,
+        staked-lp-tokens: staked-lp-tokens-to-mint,
+        action: "lp-token-staked"
+      })
+      SUCCESS
     )
   )
 )
@@ -335,10 +339,12 @@
   )
 )
 
+;; No staking-enabled or active-accounting gate: an exit must always initiate,
+;; including after a wipe latch or a governance disable. The materialized
+;; conversion pays zero when active backing is zero, and the solvency guard
+;; below stays as a backstop.
 (define-public (initiate-unstake (staked-lp-tokens uint))
   (begin
-    (try! (check-staking-enabled))
-    (try! (check-active-accounting))
     (try! (accrue-interest))
     (let (
         (user contract-caller)
@@ -427,7 +433,7 @@
 ))
 
 
-;; With active at zero, staking stays shut while staked tokens or a queue remain.
+;; With active at zero, stake stays shut while staked tokens or a queue remain.
 (define-private (check-active-accounting)
   (if (and (is-eq (var-get total-lp-tokens-staked) u0)
            (or (> (ft-get-supply staked-lp-token) u0)

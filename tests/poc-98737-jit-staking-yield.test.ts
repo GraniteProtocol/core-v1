@@ -66,15 +66,25 @@ const activeBacking = () =>
     simnet.callReadOnlyFn("staking-v1", "get-active-staked-lp-tokens", [], deployer)
       .result as any
   ).value as bigint;
-const claimOf = (stakedTokens: bigint) =>
+const stakedSupply = () =>
   (
-    simnet.callReadOnlyFn(
-      "staking-v1",
-      "convert-to-lp-tokens",
-      [Cl.uint(stakedTokens), Cl.bool(false)],
-      deployer
-    ).result as any
-  ).value as bigint;
+    simnet.callReadOnlyFn("staking-v1", "get-total-supply", [], deployer)
+      .result as any
+  ).value.value as bigint;
+// Entry-side claim: materialized backing plus unminted staker interest.
+const effectiveClaimOf = (stakedTokens: bigint) =>
+  stakedSupply() === 0n
+    ? 0n
+    : (stakedTokens *
+        ((
+          simnet.callReadOnlyFn(
+            "staking-v1",
+            "get-effective-lp-tokens-staked",
+            [],
+            deployer
+          ).result as any
+        ).value as bigint)) /
+      stakedSupply();
 const increaseLpStakedEvent = (res: any) =>
   minedExecution(res).events.find(
     (e: any) => e.data?.value?.value?.["action"]?.value === "increase-lp-staked-balance"
@@ -168,7 +178,7 @@ describe("staking prices yield accrued before a stake", () => {
     expect(activeBacking()).toBe(backingBefore + deltaB);
     expect(deltaB).toBeGreaterThan(0n);
 
-    const honestClaim = claimOf(HONEST_STAKE);
+    const honestClaim = effectiveClaimOf(HONEST_STAKE);
     // The queuer's exit was priced on pending interest at setup time, so it
     // already holds that share of the setup-time accrual.
     expect(honestClaim).toBe(HONEST_STAKE + deltaB - setupShortfall);
@@ -235,7 +245,7 @@ describe("staking prices yield accrued before a stake", () => {
 
     const jitLpAfter = lpBalance(Cl.principal(jit));
     const jitGain = jitLpAfter - JIT_DEPOSIT;
-    const honestClaimAfter = claimOf(HONEST_STAKE);
+    const honestClaimAfter = effectiveClaimOf(HONEST_STAKE);
     const honestGain = honestClaimAfter - HONEST_STAKE;
 
     // No JIT gain beyond floor rounding, and the honest staker keeps what the
