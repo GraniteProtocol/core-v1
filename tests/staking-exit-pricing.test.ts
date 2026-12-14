@@ -375,6 +375,11 @@ describe("ranked exit-pricing tests", () => {
     simnet.mineEmptyBlocks(100);
     ok(call("staking-v1", "reconcile-lp-token-balance", [], deployer));
     freezeAccrual();
+    // Premise: the pool carries unmaterialized interest, so the effective exit
+    // price differs from the materialized one and this test cannot pass on the
+    // buggy parent by degeneracy.
+    expect(pendingStaked()).toBeGreaterThan(0n);
+    expect(effective()).toBeGreaterThan(active());
 
     okIndex(initiate(bob, stakedBalance(Cl.principal(bob))));
     const total = totalStaked();
@@ -403,6 +408,11 @@ describe("ranked exit-pricing tests", () => {
     simnet.mineEmptyBlocks(100);
     ok(call("staking-v1", "reconcile-lp-token-balance", [], deployer));
     freezeAccrual();
+    // Premise: the pool carries unmaterialized interest, so the effective exit
+    // price differs from the materialized one and this test cannot pass on the
+    // buggy parent by degeneracy.
+    expect(pendingStaked()).toBeGreaterThan(0n);
+    expect(effective()).toBeGreaterThan(active());
 
     const aShares = stakedBalance(Cl.principal(alice));
     const bShares = stakedBalance(Cl.principal(bob));
@@ -741,10 +751,20 @@ describe("ranked exit-pricing tests", () => {
     await frozenWorld();
     const bShares = stakedBalance(Cl.principal(bob));
     const p = pendingLp();
-    const balanceBeforeExits = lpBalance(stakingContract());
 
+    // Bob queues his exit before the repayment materializes the interest.
     okIndex(initiate(bob, bShares));
     repayAll();
+
+    // A real stake lands after the materialization: gifter buys into the
+    // appreciated pool, so this genuinely interleaves a stake with the
+    // materialization and the exits. The deposit is share-priced, so gifter
+    // receives fewer LP than the STAKE assets deposited; stake what it holds.
+    depositFor(gifter, STAKE);
+    const gLp = lpBalance(Cl.principal(gifter));
+    expect(gLp).toBeGreaterThan(0n);
+    enter(gifter, gLp);
+
     simnet.mineEmptyBlocks(101);
     ok(finalize(bob, 0));
     const bPayout = lpBalance(Cl.principal(bob));
@@ -754,12 +774,25 @@ describe("ranked exit-pricing tests", () => {
     ok(finalize(alice, 0));
     const aPayout = lpBalance(Cl.principal(alice)) - 9_000n * USDC;
 
+    okIndex(initiate(gifter, stakedBalance(Cl.principal(gifter))));
+    simnet.mineEmptyBlocks(101);
+    ok(finalize(gifter, 0));
+    const gPayout = lpBalance(Cl.principal(gifter));
+
     expect(bPayout).toBe(STAKE);
     expect(aPayout).toBe(STAKE + p);
-    expect(aPayout + bPayout).toBe(balanceBeforeExits + p);
+
+    // Conservation: every LP that entered (2*STAKE initially, the materialized
+    // interest p, and gifter's staked LP) leaves with a holder. This
+    // deterministic scenario returns the full stake and leaves nothing in the
+    // contract.
+    const totalEntered = 2n * STAKE + p + gLp;
     expect(active()).toBe(0n);
     expect(queue()).toBe(0n);
-    expect(lpBalance(stakingContract())).toBe(0n);
+    const residual = lpBalance(stakingContract());
+    expect(residual).toBe(0n);
+    expect(gPayout).toBe(gLp);
+    expect(aPayout + bPayout + gPayout + residual).toBe(totalEntered);
   });
 
   it("17. zero-supply entry with unmaterialized interest pays the deposit", async () => {
