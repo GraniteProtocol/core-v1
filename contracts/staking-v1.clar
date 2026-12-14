@@ -19,7 +19,7 @@
 (define-constant ERR-NOT-INITIALIZED (err u60012))
 (define-constant ERR-NOT-DEPLOYER (err u60013))
 (define-constant ERR-ZERO-STAKED-LP-TOKENS-MINTED (err u60014))
-(define-constant ERR-WIPED-QUEUE-NOT-EMPTY (err u60016))
+(define-constant ERR-WIPED-QUEUE-NOT-EMPTY (err u60015))
 
 ;; Constants
 (define-constant SUCCESS (ok true))
