@@ -19,7 +19,6 @@
 (define-constant ERR-NOT-INITIALIZED (err u60012))
 (define-constant ERR-NOT-DEPLOYER (err u60013))
 (define-constant ERR-ZERO-STAKED-LP-TOKENS-MINTED (err u60014))
-(define-constant ERR-EXIT-EXCEEDS-MATERIALIZED (err u60015))
 
 ;; Constants
 (define-constant SUCCESS (ok true))
@@ -124,7 +123,13 @@
     )
     (if (is-eq total-staked-lp-tokens u0)
       lp-tokens
-      (contract-call? .math-v1 divide round-up (* total-staked-lp-tokens lp-tokens) total-lp-tokens)
+      (if (is-eq total-lp-tokens u0)
+        ;; Effective backing zero with supply outstanding is the post-exit/wipe
+        ;; state: the ratio is undefined, so quote the 1:1 count the zero-supply
+        ;; mint uses instead of dividing by zero.
+        lp-tokens
+        (contract-call? .math-v1 divide round-up (* total-staked-lp-tokens lp-tokens) total-lp-tokens)
+      )
     )
 ))
 
@@ -341,8 +346,7 @@
 
 ;; No staking-enabled or active-accounting gate: an exit must always initiate,
 ;; including after a wipe latch or a governance disable. The materialized
-;; conversion pays zero when active backing is zero, and the solvency guard
-;; below stays as a backstop.
+;; conversion pays zero when active backing is zero.
 (define-public (initiate-unstake (staked-lp-tokens uint))
   (begin
     (try! (accrue-interest))
@@ -357,8 +361,6 @@
       )
       (asserts! (> staked-lp-tokens u0) ERR-ZERO-STAKED-LP-TOKEN-UNSTAKE)
       (asserts! (>= user-total-balance staked-lp-tokens) ERR-STAKED-LP-TOKEN-USER-NOT-ENOUGH-BALANCE)
-      (asserts! (>= (var-get total-lp-tokens-staked) lp-tokens-to-return)
-                ERR-EXIT-EXCEEDS-MATERIALIZED)
       (map-set user-withdrawal-index user (+ withdrawal-index u1))
       (try! (ft-burn? staked-lp-token staked-lp-tokens user))
       (map-set user-withdrawals {user: user, index: withdrawal-index} {withdrawal-shares: withdraw-shares, finalization-at: finalization-at})

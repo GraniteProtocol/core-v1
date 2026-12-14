@@ -872,4 +872,41 @@ describe("ranked exit-pricing tests", () => {
     );
     assertI1();
   });
+
+  it("20. entry quote is 1:1 when effective backing is zero with supply outstanding", async () => {
+    await initWorld();
+    depositFor(alice, 1_000_000n);
+    enter(alice, 1_000_000n);
+    expect(initiate(alice, 999_900n).result).toBeOk(Cl.uint(0));
+    // Drain active to zero with 100 unit slashes: active 0, supply 100, queue
+    // 999,900. With no borrow there is no pending interest, so effective
+    // backing is zero too - the post-exit state where the entry ratio is
+    // undefined.
+    for (let i = 0; i < 100; i++) slash(1n);
+
+    expect(active()).toBe(0n);
+    expect(supply()).toBeGreaterThan(0n);
+    expect(effective()).toBe(0n);
+
+    // Before the guard this divides by zero and reverts. It now quotes the same
+    // 1:1 count the zero-supply branch returns (`lp-tokens`), for any input and
+    // either rounding flag.
+    expect(
+      uintOf("staking-v1", "convert-to-staked-lp-tokens", [Cl.uint(1n), Cl.bool(false)])
+    ).toBe(1n);
+    expect(
+      uintOf("staking-v1", "convert-to-staked-lp-tokens", [Cl.uint(500n), Cl.bool(false)])
+    ).toBe(500n);
+    expect(
+      uintOf("staking-v1", "convert-to-staked-lp-tokens", [Cl.uint(500n), Cl.bool(true)])
+    ).toBe(500n);
+
+    // The exit quote stays zero: the contract holds no materialized backing.
+    expect(
+      uintOf("staking-v1", "convert-to-lp-tokens", [Cl.uint(1n), Cl.bool(false)])
+    ).toBe(0n);
+    expect(
+      uintOf("staking-v1", "convert-to-lp-tokens", [Cl.uint(500n), Cl.bool(false)])
+    ).toBe(0n);
+  });
 });
