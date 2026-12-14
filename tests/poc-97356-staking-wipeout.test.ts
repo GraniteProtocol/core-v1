@@ -44,6 +44,13 @@ const readBool = (contract: string, fn: string, args: any[] = []) => {
   return res.result;
 };
 
+// For functions that return (ok uint): unwrap the inner uint. readUint above
+// only handles a bare uint.
+const readOkUint = (contract: string, fn: string, args: any[] = []) => {
+  const res = simnet.callReadOnlyFn(contract, fn, args, deployer);
+  return (res.result as any).value.value as bigint;
+};
+
 // Register a harness principal as an allowed contract so it can drive
 // slash-total-staked-lp-tokens exactly as liquidator-v1 does.
 const allowHarness = () => {
@@ -102,8 +109,21 @@ const expectStakingWiped = () => {
   let res = simnet.callPublicFn("staking-v1", "stake", [Cl.uint(1)], user2);
   expect(res.result).toBeErr(Cl.uint(60010));
 
-  res = simnet.callPublicFn("staking-v1", "initiate-unstake", [Cl.uint(1)], user2);
-  expect(res.result).toBeErr(Cl.uint(60010));
+  // Exits always initiate, even under the wipe latch: zero payout, shares burned.
+  const stakedBefore = readOkUint("staking-v1", "get-balance", [Cl.principal(user1)]);
+  res = simnet.callPublicFn("staking-v1", "initiate-unstake", [Cl.uint(1_000)], user1);
+  expect(res.result).toBeOk(Cl.uint(1));
+  expect(readOkUint("staking-v1", "get-balance", [Cl.principal(user1)])).toBe(
+    stakedBefore - 1_000n
+  );
+
+  // The queued claim is zero, so finalize pays nothing and leaves the LP
+  // balance unchanged.
+  simnet.mineEmptyBlocks(500);
+  const lpBefore = readOkUint("state-v1", "get-balance", [Cl.principal(user1)]);
+  res = simnet.callPublicFn("staking-v1", "finalize-unstake", [Cl.uint(1)], user1);
+  expect(res.result).toBeOk(Cl.bool(true));
+  expect(readOkUint("state-v1", "get-balance", [Cl.principal(user1)])).toBe(lpBefore);
 
   res = simnet.callPublicFn("staking-v1", "reconcile-lp-token-balance", [], deployer);
   expect(res.result).toBeErr(Cl.uint(60010));
@@ -150,12 +170,25 @@ describe("Immunefi 97356: the wipe-out latch needs both slash buckets empty", ()
     expect(readBool("staking-v1", "is-staking-wiped-out")).toStrictEqual(Cl.bool(false));
 
     // Not a true wipe, but with active at zero there is nothing to stake into:
-    // both entry points return the wiped-out error instead of aborting.
+    // stake returns the wiped-out error. An exit still initiates at zero payout,
+    // burning the shares without touching the queue.
     let res = simnet.callPublicFn("staking-v1", "stake", [Cl.uint(1)], user2);
     expect(res.result).toBeErr(Cl.uint(60010));
 
+    const stakedBefore = readOkUint("staking-v1", "get-balance", [Cl.principal(user1)]);
+    expect(stakedBefore).toBe(100n);
     res = simnet.callPublicFn("staking-v1", "initiate-unstake", [Cl.uint(1)], user1);
-    expect(res.result).toBeErr(Cl.uint(60010));
+    expect(res.result).toBeOk(Cl.uint(1));
+    expect(readOkUint("staking-v1", "get-balance", [Cl.principal(user1)])).toBe(99n);
+    expect(readUint("staking-v1", "get-total-staked-lp-tokens")).toBe(999_900n);
+
+    // The queued claim is zero, so finalize pays nothing and leaves the LP
+    // balance unchanged.
+    simnet.mineEmptyBlocks(500);
+    const lpBefore = readOkUint("state-v1", "get-balance", [Cl.principal(user1)]);
+    res = simnet.callPublicFn("staking-v1", "finalize-unstake", [Cl.uint(1)], user1);
+    expect(res.result).toBeOk(Cl.bool(true));
+    expect(readOkUint("state-v1", "get-balance", [Cl.principal(user1)])).toBe(lpBefore);
 
     res = simnet.callPublicFn("staking-v1", "reconcile-lp-token-balance", [], deployer);
     expect(res.result).toBeOk(Cl.bool(true));
@@ -275,8 +308,10 @@ describe("Immunefi 97356: the wipe-out latch needs both slash buckets empty", ()
     res = simnet.callPublicFn("staking-v1", "stake", [Cl.uint(1)], user2);
     expect(res.result).toBeErr(Cl.uint(60010));
 
+    // The wiped-out gate no longer masks the exit. This user holds no staked
+    // shares, so the balance check is the one that answers.
     res = simnet.callPublicFn("staking-v1", "initiate-unstake", [Cl.uint(1)], user1);
-    expect(res.result).toBeErr(Cl.uint(60010));
+    expect(res.result).toBeErr(Cl.uint(60002));
 
     // The queued user can still finalize.
     simnet.mineEmptyBlocks(500);

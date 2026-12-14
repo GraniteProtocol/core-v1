@@ -4,6 +4,10 @@ import { build_price_update } from "./pyth";
 
 export const scalingFactor = 100000000n;
 
+// The NULL principal the staking module mints dead shares to; matches
+// NULL_ADDRESS in staking-v1.clar on simnet.
+export const NULL_ADDRESS = "ST000000000000000000002AMW42H";
+
 // Only abort_by_response carries the contract's committed `(err ...)`; the other included kinds
 // rolled back or produced no value, so their error string is the only truth.
 export const minedExecution = (txn: ReturnType<typeof simnet.mineBlock>[number]) => {

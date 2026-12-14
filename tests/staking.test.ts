@@ -257,7 +257,7 @@ describe("staking tests", () => {
     expectUserLpBalance(Cl.contractPrincipal(deployer, "staking-v1"), 0n);
   });
 
-  it("should not unstake lp-tokens when disabled", async () => {
+  it("should unstake lp-tokens when disabled", async () => {
     // Mint asset tokens for depositor1
     mint_token("mock-usdc", 1000, depositor1);
 
@@ -274,15 +274,17 @@ describe("staking tests", () => {
     );
     expect(result.result).toBeOk(Cl.bool(true));
 
-    // initiate unstake should fail
-    result = simnet.callPublicFn(
-      "staking-v1",
-      "initiate-unstake",
-      [Cl.uint(1000)],
-      depositor1
+    // An exit always initiates, at the price fixed when it does.
+    let currentBlockHeight = simnet.stacksBlockHeight;
+    const finalizationPeriod = currentBlockHeight + 100 + 1;
+    initiateUnstake(depositor1, 1000n, 0);
+    expect(getUserWithdrawal(depositor1, 0).value["withdrawal-shares"]).toEqual(
+      Cl.uint(1000)
     );
 
-    expect(result.result).toBeErr(Cl.uint(60009));
+    simnet.mineEmptyBlocks(finalizationPeriod - simnet.blockHeight);
+    finalizeUnstake(depositor1, 0);
+    expectUserLpBalance(Cl.principal(depositor1), 1000n);
   });
 
   it("should finalize lp-tokens even when staking is disabled (H-5)", async () => {

@@ -16,6 +16,7 @@ import {
   mint_token,
   minedExecution,
   minedResult,
+  NULL_ADDRESS,
   set_allowed_contracts,
   set_asset_cap,
   transfer_token,
@@ -32,8 +33,6 @@ const honest = accounts.get("wallet_1")!;
 const jit = accounts.get("wallet_2")!;
 const borrower = accounts.get("wallet_3")!;
 const queuer = accounts.get("wallet_4")!;
-// Must match NULL_ADDRESS in staking-v1.clar.
-const NULL_ADDRESS = "ST000000000000000000002AMW42H";
 
 const USDC = 100_000_000n;
 const HONEST_DEPOSIT = 10_000n * USDC;
@@ -71,6 +70,11 @@ const activeBacking = () => uintOf("staking-v1", "get-active-staked-lp-tokens");
 const stakedSupply = () => okUintOf("staking-v1", "get-total-supply");
 const claimOf = (shares: bigint) =>
   uintOf("staking-v1", "convert-to-lp-tokens", [Cl.uint(shares), Cl.bool(false)]);
+// Entry-side value of the shares: materialized backing plus unminted interest.
+const effectiveClaimOf = (shares: bigint) =>
+  stakedSupply() === 0n
+    ? 0n
+    : (shares * uintOf("staking-v1", "get-effective-lp-tokens-staked")) / stakedSupply();
 const pendingStaked = () =>
   ro("state-v1", "get-open-interest").value["staked-open-interest"].value as bigint;
 const lpParams = () => {
@@ -183,7 +187,7 @@ describe("staking JIT design validation", () => {
 
     exit(jit);
     const jitGain = lpBalance(Cl.principal(jit)) - JIT_DEPOSIT;
-    const honestGain = claimOf(honestShares) - HONEST_STAKE;
+    const honestGain = effectiveClaimOf(honestShares) - HONEST_STAKE;
 
     console.log(
       JSON.stringify({
@@ -227,7 +231,7 @@ describe("staking JIT design validation", () => {
 
     exit(jit);
     const jitGain = lpBalance(Cl.principal(jit)) - JIT_DEPOSIT;
-    const honestGain = claimOf(honestShares) - HONEST_STAKE;
+    const honestGain = effectiveClaimOf(honestShares) - HONEST_STAKE;
 
     console.log(
       JSON.stringify({
@@ -279,7 +283,7 @@ describe("staking JIT design validation", () => {
     simnet.mineEmptyBlocks(101);
     ok(call("staking-v1", "finalize-unstake", [Cl.uint(0)], jit));
     const jitGain = lpBalance(Cl.principal(jit)) - JIT_DEPOSIT;
-    const honestGain = claimOf(honestShares) - HONEST_STAKE;
+    const honestGain = effectiveClaimOf(honestShares) - HONEST_STAKE;
 
     console.log(
       JSON.stringify({
@@ -295,9 +299,11 @@ describe("staking JIT design validation", () => {
     );
 
     // The claim was fixed before the repay, so materialization cannot revisit it.
+    // The exit is materialized-only, so the JIT forfeits the pending interest it
+    // paid for at entry; its loss cannot exceed that entry premium.
     expect(within(jitGain, queuedClaim - JIT_STAKE)).toBe(true);
-    expect(jitGain).toBeGreaterThanOrEqual(-TOL);
-    expect(jitGain).toBeLessThanOrEqual(earnedWhileStaked + TOL);
+    expect(jitGain).toBeLessThan(0n);
+    expect(-jitGain).toBeLessThanOrEqual(JIT_STAKE - jitShares + TOL);
     expect(within(honestGain + jitGain, deltaB - setupShortfall)).toBe(true);
   });
 
@@ -320,7 +326,7 @@ describe("staking JIT design validation", () => {
 
     exit(borrower);
     const borrowerGain = lpBalance(Cl.principal(borrower)) - BORROWER_DEPOSIT;
-    const honestGain = claimOf(honestShares) - HONEST_STAKE;
+    const honestGain = effectiveClaimOf(honestShares) - HONEST_STAKE;
 
     console.log(
       JSON.stringify({
@@ -375,10 +381,14 @@ describe("staking JIT design validation", () => {
     ok(call("staking-v1", "stake", [Cl.uint(HONEST_STAKE)], honest));
     const minted = stakedBalance(Cl.principal(honest));
     const pendingAfterStake = pendingStaked();
-    const effectiveBeforeStake =
-      activeBacking() - HONEST_STAKE + pendingLp(pendingAfterStake);
+    const activeBeforeStake = activeBacking() - HONEST_STAKE;
+    const effectiveBeforeStake = activeBeforeStake + pendingLp(pendingAfterStake);
     const supplyAfterStake = stakedSupply();
     const claim = claimOf(minted);
+    // The exit pays materialized backing: the dead shares own the backing that
+    // accrued with no stakers, so the live staker cannot capture it. Pending
+    // interest is not dead-share backing; it accrues to live holders later.
+    const expectedExit = (minted * activeBacking()) / supplyAfterStake;
     const deadShares = okUintOf("staking-v1", "get-balance", [
       Cl.principal(NULL_ADDRESS),
     ]);
@@ -397,9 +407,10 @@ describe("staking JIT design validation", () => {
     );
 
     expect(minted).toBe(HONEST_STAKE);
-    expect(claim).toBe(HONEST_STAKE);
-    expect(deadShares).toBe(effectiveBeforeStake);
-    expect(supplyAfterStake).toBe(effectiveBeforeStake + HONEST_STAKE);
+    expect(claim).toBe(expectedExit);
+    expect(claim).toBeLessThanOrEqual(HONEST_STAKE);
+    expect(deadShares).toBe(activeBeforeStake);
+    expect(supplyAfterStake).toBe(activeBeforeStake + HONEST_STAKE);
   });
 
   it("zero-supply fresh module: a first stake still mints 1:1", async () => {
@@ -418,28 +429,26 @@ describe("staking JIT design validation", () => {
     ).toBe(0n);
   });
 
-  it("large exit while pending: named error until the interest materializes, then succeeds", async () => {
+  it("large exit while pending pays the materialized backing immediately", async () => {
     await setup();
     const honestShares = stakedBalance(Cl.principal(honest));
     simnet.mineEmptyBlocks(INTEREST_BLOCKS);
+    const activeBefore = activeBacking();
+    const supplyBefore = stakedSupply();
+    const effectiveBefore = uintOf("staking-v1", "get-effective-lp-tokens-staked");
+    const materialized = (honestShares * activeBefore) / supplyBefore;
 
-    // The sole active staker's claim includes pending interest the contract has
-    // not been minted yet, so the exit is refused rather than paid short.
-    expect(
-      call("staking-v1", "initiate-unstake", [Cl.uint(honestShares)], honest).result
-    ).toBeErr(Cl.uint(60015));
-
-    mint_token("mock-usdc", Number(3_000n * USDC), borrower);
-    ok(
-      call("borrower-v1", "repay", [Cl.uint(FULL_REPAY), Cl.none()], borrower)
-    );
-
-    // Once the repayment materializes the interest the same exit succeeds.
+    // The exit no longer waits for the interest to materialize. It pays the
+    // materialized backing only, so the exiter forfeits the pending interest.
     expect(
       call("staking-v1", "initiate-unstake", [Cl.uint(honestShares)], honest).result
     ).toBeOk(Cl.uint(0));
     simnet.mineEmptyBlocks(101);
     ok(call("staking-v1", "finalize-unstake", [Cl.uint(0)], honest));
+    expect(lpBalance(Cl.principal(honest)) - (HONEST_DEPOSIT - HONEST_STAKE)).toBe(
+      materialized
+    );
+    expect(effectiveBefore).toBeGreaterThan(materialized);
   });
 
   it("stake below the share price reverts instead of minting zero shares", async () => {
@@ -451,7 +460,7 @@ describe("staking JIT design validation", () => {
     expect(res.result).toBeErr(Cl.uint(60014));
   });
 
-  it("rounding: both conversions floor on the effective backing", async () => {
+  it("rounding: entry floors on the effective backing and exit floors on the active backing", async () => {
     await setup();
     // A long accrual plus a position this size makes the two candidate
     // denominators separate by thousands of units, not just one.
@@ -509,11 +518,12 @@ describe("staking JIT design validation", () => {
     expect(minted).toBe(expectedMinted);
     expect(minted).toBeLessThanOrEqual(stakeAmount);
     expect(materializedMinted - expectedMinted).toBeGreaterThan(TOL);
-    expect(returned).toBe(expectedReturned);
+    // The exit floors on the active backing; the effective estimate is larger.
+    expect(returned).toBe(materializedReturned);
     expect(expectedReturned - materializedReturned).toBeGreaterThan(TOL);
   });
 
-  it("multi-staker exit: a partial exit pays its slice of pending interest and the guard passes", async () => {
+  it("multi-staker exit: a partial exit pays its materialized slice and forfeits pending interest", async () => {
     await setup({ honestStake: false, queuer: false });
     const block = simnet.mineBlock([
       tx.callPublicFn("staking-v1", "stake", [Cl.uint(HONEST_STAKE)], honest),
@@ -543,7 +553,7 @@ describe("staking JIT design validation", () => {
     const queueAfter =
       uintOf("staking-v1", "get-total-staked-lp-tokens") - activeBacking();
     const bPayout = queueAfter - queueBefore;
-    const aClaim = claimOf(aShares);
+    const aClaim = effectiveClaimOf(aShares);
     const pendingInLp = pendingLpFor(pendingAfter, params);
 
     console.log(
@@ -558,12 +568,12 @@ describe("staking JIT design validation", () => {
       })
     );
 
-    // B's claim is priced on the effective backing and clears the solvency guard.
-    expect(bPayout).toBe(expectedB);
-    expect(bPayout).toBeGreaterThan(bShares);
-    expect(within(bPayout - bShares, pendingInLp / 2n)).toBe(true);
-    // A keeps the other half of the pending interest, and the claims conserve.
-    expect(within(aClaim - aShares, pendingInLp - pendingInLp / 2n)).toBe(true);
+    // B's exit pays only materialized backing: it clears the guard by paying
+    // less than the effective estimate, so B forfeits the pending interest.
+    expect(bPayout).toBe(bShares);
+    expect(bPayout).toBeLessThan(expectedB);
+    // A keeps the whole pending interest in its effective claim.
+    expect(aClaim).toBeGreaterThan(aShares);
     expect(within(aClaim + bPayout, effectiveBefore)).toBe(true);
 
     simnet.mineEmptyBlocks(101);

@@ -19,7 +19,7 @@
 (define-constant ERR-NOT-INITIALIZED (err u60012))
 (define-constant ERR-NOT-DEPLOYER (err u60013))
 (define-constant ERR-ZERO-STAKED-LP-TOKENS-MINTED (err u60014))
-(define-constant ERR-EXIT-EXCEEDS-MATERIALIZED (err u60015))
+(define-constant ERR-WIPED-QUEUE-NOT-EMPTY (err u60015))
 
 ;; Constants
 (define-constant SUCCESS (ok true))
@@ -124,21 +124,29 @@
     )
     (if (is-eq total-staked-lp-tokens u0)
       lp-tokens
-      (contract-call? .math-v1 divide round-up (* total-staked-lp-tokens lp-tokens) total-lp-tokens)
+      (if (is-eq total-lp-tokens u0)
+        ;; Effective backing zero with supply outstanding is the post-exit/wipe
+        ;; state: the ratio is undefined, so quote the 1:1 count the zero-supply
+        ;; mint uses instead of dividing by zero.
+        lp-tokens
+        (contract-call? .math-v1 divide round-up (* total-staked-lp-tokens lp-tokens) total-lp-tokens)
+      )
     )
 ))
 
-;; staked-lp-tokens * total-lp-tokens / total-staked-lp-tokens
+;; An exit is paid from the LP tokens the contract holds now, so it is priced on
+;; materialized backing only: floor(staked-lp-tokens * active / total supply).
+;; Zero supply and zero active backing both pay zero; there is no 1:1 fallback.
 (define-read-only (convert-to-lp-tokens (staked-lp-tokens uint) (round-up bool))
   (let (
       (total-staked-lp-tokens (ft-get-supply staked-lp-token))
-      (total-lp-tokens (get-effective-lp-tokens-staked))
+      (active-lp-tokens (var-get total-lp-tokens-staked))
     )
     (if (is-eq total-staked-lp-tokens u0)
       u0
-      (if (is-eq total-lp-tokens u0)
-        staked-lp-tokens
-        (contract-call? .math-v1 divide round-up (* staked-lp-tokens total-lp-tokens) total-staked-lp-tokens)
+      (if (is-eq active-lp-tokens u0)
+        u0
+        (contract-call? .math-v1 divide round-up (* staked-lp-tokens active-lp-tokens) total-staked-lp-tokens)
       )
     )
 ))
@@ -223,30 +231,32 @@
     (try! (check-active-accounting))
     (try! (accrue-interest))
     (let (
-        (effective-lp-tokens (get-effective-lp-tokens-staked))
+        (total-staked-lp-tokens (ft-get-supply staked-lp-token))
+        (active-lp-tokens (var-get total-lp-tokens-staked))
+        (zero-supply (is-eq total-staked-lp-tokens u0))
+        ;; At zero supply the entrant is minted 1:1; only materialized backing
+        ;; is minted to the dead shares. Unmaterialized interest is not backed.
+        (staked-lp-tokens-to-mint (if zero-supply
+          lp-tokens
+          (convert-to-staked-lp-tokens lp-tokens false)))
       )
-      ;; Zero supply with backing: the dead shares own the unowned backing at 1:1.
-      (try! (if (and (is-eq (ft-get-supply staked-lp-token) u0) (> effective-lp-tokens u0))
-        (ft-mint? staked-lp-token effective-lp-tokens NULL_ADDRESS)
+      (try! (if (and zero-supply (> active-lp-tokens u0))
+        (ft-mint? staked-lp-token active-lp-tokens NULL_ADDRESS)
         (ok true)
       ))
-      (let (
-          (staked-lp-tokens-to-mint (convert-to-staked-lp-tokens lp-tokens false))
-        )
-        (asserts! (> lp-tokens u0) ERR-ZERO-LP-TOKEN-STAKE)
-        (asserts! (var-get initialized) ERR-NOT-INITIALIZED)
-        (asserts! (> staked-lp-tokens-to-mint u0) ERR-ZERO-STAKED-LP-TOKENS-MINTED)
-        (try! (contract-call? .state-v1 transfer lp-tokens contract-caller (as-contract contract-caller) none))
-        (try! (ft-mint? staked-lp-token staked-lp-tokens-to-mint contract-caller))
-        (var-set total-lp-tokens-staked (+ (var-get total-lp-tokens-staked) lp-tokens))
-        (print {
-          sender: contract-caller,
-          lp-tokens: lp-tokens,
-          staked-lp-tokens: staked-lp-tokens-to-mint,
-          action: "lp-token-staked"
-        })
-        SUCCESS
-      )
+      (asserts! (> lp-tokens u0) ERR-ZERO-LP-TOKEN-STAKE)
+      (asserts! (var-get initialized) ERR-NOT-INITIALIZED)
+      (asserts! (> staked-lp-tokens-to-mint u0) ERR-ZERO-STAKED-LP-TOKENS-MINTED)
+      (try! (contract-call? .state-v1 transfer lp-tokens contract-caller (as-contract contract-caller) none))
+      (try! (ft-mint? staked-lp-token staked-lp-tokens-to-mint contract-caller))
+      (var-set total-lp-tokens-staked (+ (var-get total-lp-tokens-staked) lp-tokens))
+      (print {
+        sender: contract-caller,
+        lp-tokens: lp-tokens,
+        staked-lp-tokens: staked-lp-tokens-to-mint,
+        action: "lp-token-staked"
+      })
+      SUCCESS
     )
   )
 )
@@ -278,34 +288,46 @@
 (define-public (slash-total-staked-lp-tokens (lp-tokens uint))
   (begin
     (try! (contract-call? .state-v1 is-allowed-contract contract-caller))
-    (if (or (is-eq lp-tokens u0) (is-eq (get-total-staked-lp-tokens) u0))
-      SUCCESS
-      (let (
-          (total-staked-lp-tokens (get-total-staked-lp-tokens))
-          (unfinalized-withdrawal-info (var-get unfinalized-withdrawals))
-          (withdrawal-lp-tokens (get lp-tokens unfinalized-withdrawal-info))
-          (withdrawal-lp-tokens-to-slash (/ (* lp-tokens withdrawal-lp-tokens) total-staked-lp-tokens))
-          (active-staked-lp-tokens-to-slash (- lp-tokens withdrawal-lp-tokens-to-slash))
-          (new-active (- (var-get total-lp-tokens-staked) active-staked-lp-tokens-to-slash))
-          (new-withdrawal-lp-tokens (- withdrawal-lp-tokens withdrawal-lp-tokens-to-slash))
-        )
-        (var-set total-lp-tokens-staked new-active)
-        (if (is-eq new-withdrawal-lp-tokens u0)
-          (var-set unfinalized-withdrawals { lp-tokens: u0, shares: u0 })
-          (var-set unfinalized-withdrawals {
-            lp-tokens: new-withdrawal-lp-tokens,
-            shares: (get shares unfinalized-withdrawal-info),
-          })
-        )
-        (if (and (is-eq new-active u0) (is-eq new-withdrawal-lp-tokens u0))
-          (begin
-            (var-set staking-wiped-out true)
-            (print { action: "staking-wipe-out", amount: lp-tokens })
-            SUCCESS
+    (let (
+        (total-staked-lp-tokens (get-total-staked-lp-tokens))
+        ;; Defense in depth: an allowed caller must never be able to slash more
+        ;; than the accounted total, which would underflow a per-bucket
+        ;; subtraction below. Clamp to the total; valid calls are unchanged.
+        (capped-lp-tokens (if (> lp-tokens total-staked-lp-tokens) total-staked-lp-tokens lp-tokens))
+      )
+      (if (or (is-eq capped-lp-tokens u0) (is-eq total-staked-lp-tokens u0))
+        SUCCESS
+        (let (
+            (unfinalized-withdrawal-info (var-get unfinalized-withdrawals))
+            (withdrawal-lp-tokens (get lp-tokens unfinalized-withdrawal-info))
+            ;; The queue share floors: floor(slash * queue / total). A queued user
+            ;; never loses more than its exact pro-rata share (floor <= exact <=
+            ;; ceil); rounding up would charge the queue up to one unit above
+            ;; pro-rata. Active absorbs the sub-unit remainder, and the two-bucket
+            ;; latch below already treats a drained active as safe.
+            (withdrawal-lp-tokens-to-slash (/ (* capped-lp-tokens withdrawal-lp-tokens) total-staked-lp-tokens))
+            (active-staked-lp-tokens-to-slash (- capped-lp-tokens withdrawal-lp-tokens-to-slash))
+            (new-active (- (var-get total-lp-tokens-staked) active-staked-lp-tokens-to-slash))
+            (new-withdrawal-lp-tokens (- withdrawal-lp-tokens withdrawal-lp-tokens-to-slash))
           )
-          (begin
-            (print { action: "slash-total-staked-lp-tokens", amount: lp-tokens })
-            SUCCESS
+          (var-set total-lp-tokens-staked new-active)
+          (if (is-eq new-withdrawal-lp-tokens u0)
+            (var-set unfinalized-withdrawals { lp-tokens: u0, shares: u0 })
+            (var-set unfinalized-withdrawals {
+              lp-tokens: new-withdrawal-lp-tokens,
+              shares: (get shares unfinalized-withdrawal-info),
+            })
+          )
+          (if (and (is-eq new-active u0) (is-eq new-withdrawal-lp-tokens u0))
+            (begin
+              (var-set staking-wiped-out true)
+              (print { action: "staking-wipe-out", amount: capped-lp-tokens })
+              SUCCESS
+            )
+            (begin
+              (print { action: "slash-total-staked-lp-tokens", amount: capped-lp-tokens })
+              SUCCESS
+            )
           )
         )
       )
@@ -335,10 +357,11 @@
   )
 )
 
+;; No staking-enabled or active-accounting gate: an exit must always initiate,
+;; including after a wipe latch or a governance disable. The materialized
+;; conversion pays zero when active backing is zero.
 (define-public (initiate-unstake (staked-lp-tokens uint))
   (begin
-    (try! (check-staking-enabled))
-    (try! (check-active-accounting))
     (try! (accrue-interest))
     (let (
         (user contract-caller)
@@ -351,8 +374,6 @@
       )
       (asserts! (> staked-lp-tokens u0) ERR-ZERO-STAKED-LP-TOKEN-UNSTAKE)
       (asserts! (>= user-total-balance staked-lp-tokens) ERR-STAKED-LP-TOKEN-USER-NOT-ENOUGH-BALANCE)
-      (asserts! (>= (var-get total-lp-tokens-staked) lp-tokens-to-return)
-                ERR-EXIT-EXCEEDS-MATERIALIZED)
       (map-set user-withdrawal-index user (+ withdrawal-index u1))
       (try! (ft-burn? staked-lp-token staked-lp-tokens user))
       (map-set user-withdrawals {user: user, index: withdrawal-index} {withdrawal-shares: withdraw-shares, finalization-at: finalization-at})
@@ -393,10 +414,16 @@
         lp-tokens: (- (get lp-tokens unfinalized-withdrawal-info) lp-tokens-to-return),
         shares: (- (get shares unfinalized-withdrawal-info) withdraw-shares),
       })
-      (var-set unfinalized-withdrawals {
-        lp-tokens: (contract-call? .math-v1 safe-sub (get lp-tokens unfinalized-withdrawal-info) lp-tokens-to-return),
-        shares: (contract-call? .math-v1 safe-sub (get shares unfinalized-withdrawal-info) withdraw-shares),
-      })
+      (begin
+        ;; A withdrawal initiated before a wipe keeps its shares in
+        ;; user-withdrawals while the wipe zeroed the aggregate queue. Assert
+        ;; the queue is already empty instead of flooring an underflow to
+        ;; zero, so a desync aborts loudly, then zero it explicitly. A pre-wipe
+        ;; withdrawal still finalizes at zero payout.
+        (asserts! (is-eq (get lp-tokens unfinalized-withdrawal-info) u0) ERR-WIPED-QUEUE-NOT-EMPTY)
+        (asserts! (is-eq (get shares unfinalized-withdrawal-info) u0) ERR-WIPED-QUEUE-NOT-EMPTY)
+        (var-set unfinalized-withdrawals { lp-tokens: u0, shares: u0 })
+      )
     )
     (map-delete user-withdrawals {user: user, index: index})
      (print {
@@ -427,7 +454,7 @@
 ))
 
 
-;; With active at zero, staking stays shut while staked tokens or a queue remain.
+;; With active at zero, stake stays shut while staked tokens or a queue remain.
 (define-private (check-active-accounting)
   (if (and (is-eq (var-get total-lp-tokens-staked) u0)
            (or (> (ft-get-supply staked-lp-token) u0)
