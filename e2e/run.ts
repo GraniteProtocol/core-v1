@@ -46,7 +46,7 @@ import {
   initiateUnstake,
   withdraw,
 } from "./actors.ts";
-import { governanceReal } from "./scenarios/final.ts";
+import { governanceReal, wipedUnstake } from "./scenarios/final.ts";
 
 const DEFAULT_SEED = 20_261_023;
 const USDC = 100_000_000n;
@@ -298,8 +298,8 @@ async function main(): Promise<number> {
   if (fixedReportDir) mkdirSync(reportDir, { recursive: true });
 
   const deployer = loadDeployer();
-  const expectedScenarios = [happy, ...matrix, governanceReal].map((scenario) => scenario.name);
-  const finalScenarioNames = new Set([governanceReal].map((scenario) => scenario.name));
+  const expectedScenarios = [happy, ...matrix, governanceReal, wipedUnstake].map((scenario) => scenario.name);
+  const finalScenarioNames = new Set([governanceReal, wipedUnstake].map((scenario) => scenario.name));
   let session: Session | null = null;
   let liveHandle: DevnetHandle | null = null;
   let restarts = 0;
@@ -371,7 +371,8 @@ async function main(): Promise<number> {
   const buildReport = (errorMessage?: string) => {
     const accounting = finalAccounting();
     const passedScenarios = scenarios.filter((scenario) => scenario.passed).length;
-    const excludedOps = fuzz.stakingWipedOut ? ["stake", "unstake"] : [];
+    // A wiped market still lets holders exit, so only entry (stake) is excluded from the ratio.
+    const excludedOps = fuzz.stakingWipedOut ? ["stake"] : [];
     const ratioStats = Object.entries(fuzz.perOp).filter(([name]) => !excludedOps.includes(name));
     const ratioAttempts = ratioStats.reduce((sum, [, stat]) => sum + stat.attempts, 0);
     const ratioSucceeded = ratioStats.reduce((sum, [, stat]) => sum + stat.succeeded, 0);
@@ -564,8 +565,8 @@ async function main(): Promise<number> {
     }
     fuzz.ms = Date.now() - fuzzStarted;
 
-    // A wiped-out staking market refuses every stake/unstake by design; those ops cannot succeed
-    // and are excluded from the global ratio as well as the per-op gate.
+    // A wiped-out staking market refuses entry (stake) by design, but exits still initiate and are
+    // counted, so only stake is excluded from the per-op gate.
     fuzz.stakingWipedOut = asBool(await session.chain.read("staking-v1", "is-staking-wiped-out"));
     const stakingWipedOut = fuzz.stakingWipedOut;
     const summary = buildReport().summary;
@@ -575,7 +576,7 @@ async function main(): Promise<number> {
       console.error(`fuzz failure: ${fuzz.firstFailure}`);
     }
     for (const [opName, stat] of Object.entries(fuzz.perOp)) {
-      if (stakingWipedOut && (opName === "stake" || opName === "unstake")) continue;
+      if (stakingWipedOut && opName === "stake") continue;
       if (stat.attempts >= MIN_OP_ATTEMPTS && stat.succeeded / stat.attempts < MIN_OP_RATIO) {
         fuzz.failures += 1;
         fuzz.firstFailure ??= `fuzz op ${opName} succeeded ${stat.succeeded}/${stat.attempts}, below ${MIN_OP_RATIO}`;
@@ -583,9 +584,10 @@ async function main(): Promise<number> {
       }
     }
 
-    // Governance-real runs last and leaves state governance on governance-v1; a stall restarts it.
+    // Governance-real leaves state governance on governance-v1; the wiped-market exit scenario runs
+    // after it because it latches the staking wipe, which governance-real's unpause check forbids.
     phase = "final-scenarios";
-    for (const scenario of [governanceReal]) {
+    for (const scenario of [governanceReal, wipedUnstake]) {
       phase = `final-scenarios:${scenario.name}`;
       let result: ScenarioResult | null = null;
       for (let attempt = 0; attempt < 3; attempt++) {
