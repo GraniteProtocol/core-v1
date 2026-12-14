@@ -19,6 +19,7 @@
 (define-constant ERR-NOT-INITIALIZED (err u60012))
 (define-constant ERR-NOT-DEPLOYER (err u60013))
 (define-constant ERR-ZERO-STAKED-LP-TOKENS-MINTED (err u60014))
+(define-constant ERR-WIPED-QUEUE-NOT-EMPTY (err u60016))
 
 ;; Constants
 (define-constant SUCCESS (ok true))
@@ -287,34 +288,46 @@
 (define-public (slash-total-staked-lp-tokens (lp-tokens uint))
   (begin
     (try! (contract-call? .state-v1 is-allowed-contract contract-caller))
-    (if (or (is-eq lp-tokens u0) (is-eq (get-total-staked-lp-tokens) u0))
-      SUCCESS
-      (let (
-          (total-staked-lp-tokens (get-total-staked-lp-tokens))
-          (unfinalized-withdrawal-info (var-get unfinalized-withdrawals))
-          (withdrawal-lp-tokens (get lp-tokens unfinalized-withdrawal-info))
-          (withdrawal-lp-tokens-to-slash (/ (* lp-tokens withdrawal-lp-tokens) total-staked-lp-tokens))
-          (active-staked-lp-tokens-to-slash (- lp-tokens withdrawal-lp-tokens-to-slash))
-          (new-active (- (var-get total-lp-tokens-staked) active-staked-lp-tokens-to-slash))
-          (new-withdrawal-lp-tokens (- withdrawal-lp-tokens withdrawal-lp-tokens-to-slash))
-        )
-        (var-set total-lp-tokens-staked new-active)
-        (if (is-eq new-withdrawal-lp-tokens u0)
-          (var-set unfinalized-withdrawals { lp-tokens: u0, shares: u0 })
-          (var-set unfinalized-withdrawals {
-            lp-tokens: new-withdrawal-lp-tokens,
-            shares: (get shares unfinalized-withdrawal-info),
-          })
-        )
-        (if (and (is-eq new-active u0) (is-eq new-withdrawal-lp-tokens u0))
-          (begin
-            (var-set staking-wiped-out true)
-            (print { action: "staking-wipe-out", amount: lp-tokens })
-            SUCCESS
+    (let (
+        (total-staked-lp-tokens (get-total-staked-lp-tokens))
+        ;; Defense in depth: an allowed caller must never be able to slash more
+        ;; than the accounted total, which would underflow a per-bucket
+        ;; subtraction below. Clamp to the total; valid calls are unchanged.
+        (capped-lp-tokens (if (> lp-tokens total-staked-lp-tokens) total-staked-lp-tokens lp-tokens))
+      )
+      (if (or (is-eq capped-lp-tokens u0) (is-eq total-staked-lp-tokens u0))
+        SUCCESS
+        (let (
+            (unfinalized-withdrawal-info (var-get unfinalized-withdrawals))
+            (withdrawal-lp-tokens (get lp-tokens unfinalized-withdrawal-info))
+            ;; The queue share floors: floor(slash * queue / total). A queued user
+            ;; never loses more than its exact pro-rata share (floor <= exact <=
+            ;; ceil); rounding up would charge the queue up to one unit above
+            ;; pro-rata. Active absorbs the sub-unit remainder, and the two-bucket
+            ;; latch below already treats a drained active as safe.
+            (withdrawal-lp-tokens-to-slash (/ (* capped-lp-tokens withdrawal-lp-tokens) total-staked-lp-tokens))
+            (active-staked-lp-tokens-to-slash (- capped-lp-tokens withdrawal-lp-tokens-to-slash))
+            (new-active (- (var-get total-lp-tokens-staked) active-staked-lp-tokens-to-slash))
+            (new-withdrawal-lp-tokens (- withdrawal-lp-tokens withdrawal-lp-tokens-to-slash))
           )
-          (begin
-            (print { action: "slash-total-staked-lp-tokens", amount: lp-tokens })
-            SUCCESS
+          (var-set total-lp-tokens-staked new-active)
+          (if (is-eq new-withdrawal-lp-tokens u0)
+            (var-set unfinalized-withdrawals { lp-tokens: u0, shares: u0 })
+            (var-set unfinalized-withdrawals {
+              lp-tokens: new-withdrawal-lp-tokens,
+              shares: (get shares unfinalized-withdrawal-info),
+            })
+          )
+          (if (and (is-eq new-active u0) (is-eq new-withdrawal-lp-tokens u0))
+            (begin
+              (var-set staking-wiped-out true)
+              (print { action: "staking-wipe-out", amount: capped-lp-tokens })
+              SUCCESS
+            )
+            (begin
+              (print { action: "slash-total-staked-lp-tokens", amount: capped-lp-tokens })
+              SUCCESS
+            )
           )
         )
       )
@@ -401,10 +414,16 @@
         lp-tokens: (- (get lp-tokens unfinalized-withdrawal-info) lp-tokens-to-return),
         shares: (- (get shares unfinalized-withdrawal-info) withdraw-shares),
       })
-      (var-set unfinalized-withdrawals {
-        lp-tokens: (contract-call? .math-v1 safe-sub (get lp-tokens unfinalized-withdrawal-info) lp-tokens-to-return),
-        shares: (contract-call? .math-v1 safe-sub (get shares unfinalized-withdrawal-info) withdraw-shares),
-      })
+      (begin
+        ;; A withdrawal initiated before a wipe keeps its shares in
+        ;; user-withdrawals while the wipe zeroed the aggregate queue. Assert
+        ;; the queue is already empty instead of flooring an underflow to
+        ;; zero, so a desync aborts loudly, then zero it explicitly. A pre-wipe
+        ;; withdrawal still finalizes at zero payout.
+        (asserts! (is-eq (get lp-tokens unfinalized-withdrawal-info) u0) ERR-WIPED-QUEUE-NOT-EMPTY)
+        (asserts! (is-eq (get shares unfinalized-withdrawal-info) u0) ERR-WIPED-QUEUE-NOT-EMPTY)
+        (var-set unfinalized-withdrawals { lp-tokens: u0, shares: u0 })
+      )
     )
     (map-delete user-withdrawals {user: user, index: index})
      (print {

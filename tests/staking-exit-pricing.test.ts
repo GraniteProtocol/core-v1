@@ -581,6 +581,14 @@ describe("ranked exit-pricing tests", () => {
     expect(queue()).toBe(2n);
     expect(active()).toBe(3n);
     expect(totalStaked()).toBe(5n);
+
+    // A sub-unit burn: floor(1 * 2 / 5) = 0, so the queue absorbs none of it
+    // and active takes the whole unit. The floor bias deliberately keeps the
+    // queue from being over-charged; active absorbs the sub-unit remainder.
+    slash(1n);
+    expect(queue()).toBe(2n);
+    expect(active()).toBe(2n);
+    expect(totalStaked()).toBe(4n);
   });
 
   it("10. entry immediately before materialization cannot capture accrued yield", async () => {
@@ -941,5 +949,65 @@ describe("ranked exit-pricing tests", () => {
     expect(
       uintOf("staking-v1", "convert-to-lp-tokens", [Cl.uint(500n), Cl.bool(false)])
     ).toBe(0n);
+  });
+
+  it("21. a slash above the accounted total is clamped, not an underflow", async () => {
+    await initWorld();
+    depositFor(alice, 1_000n);
+    enter(alice, 1_000n);
+    expect(totalStaked()).toBe(1_000n);
+
+    // Slashing more than the accounted total would drive the active
+    // subtraction below zero without the internal cap. With it, the slash
+    // saturates at the total and latches the wipe.
+    slash(2_000n);
+    expect(active()).toBe(0n);
+    expect(queue()).toBe(0n);
+    expect(totalStaked()).toBe(0n);
+    expect(ro("staking-v1", "is-staking-wiped-out")).toStrictEqual(Cl.bool(true));
+  });
+
+  it("22. a pre-wipe withdrawal finalizes at zero after the wipe", async () => {
+    await initWorld();
+    depositFor(alice, 1_000_000n);
+    enter(alice, 1_000_000n);
+    expect(lpBalance(Cl.principal(alice))).toBe(0n);
+
+    // Index 0 is initiated before the wipe: the queue holds 999,000 and
+    // active holds 1,000. Slashing the full accounted total drains both and
+    // latches the wipe.
+    expect(initiate(alice, 999_000n).result).toBeOk(Cl.uint(0));
+    slash(1_000_000n);
+    expect(active()).toBe(0n);
+    expect(queue()).toBe(0n);
+    expect(ro("staking-v1", "is-staking-wiped-out")).toStrictEqual(Cl.bool(true));
+
+    // The pre-wipe withdrawal still holds its shares while the aggregate queue
+    // is zero. Finalizing must succeed at zero payout, not underflow.
+    simnet.mineEmptyBlocks(101);
+    ok(finalize(alice, 0));
+    expect(lpBalance(Cl.principal(alice))).toBe(0n);
+    expect(active()).toBe(0n);
+    expect(queue()).toBe(0n);
+    expect(ro("staking-v1", "is-staking-wiped-out")).toStrictEqual(Cl.bool(true));
+  });
+
+  it("23. a slash above the total with a queued claim clamps to the total, not active", async () => {
+    await initWorld();
+    depositFor(alice, 1_500n);
+    enter(alice, 1_500n);
+    expect(initiate(alice, 500n).result).toBeOk(Cl.uint(0));
+    expect(active()).toBe(1_000n);
+    expect(queue()).toBe(500n);
+    expect(totalStaked()).toBe(1_500n);
+
+    // Clamp to the accounted total (1,500): floor(1,500*500/1,500)=500 from
+    // the queue and 1,000 from active, both drained, latch set. A clamp to
+    // active (1,000) would leave active 333, queue 167, and no latch.
+    slash(2_500n);
+    expect(active()).toBe(0n);
+    expect(queue()).toBe(0n);
+    expect(totalStaked()).toBe(0n);
+    expect(ro("staking-v1", "is-staking-wiped-out")).toStrictEqual(Cl.bool(true));
   });
 });
