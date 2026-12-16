@@ -1,10 +1,14 @@
 // Market configuration: production values read from the live market plus the named devnet overrides.
 
-export const MARKET = "mock-usdc";
+export const STX_MARKET = process.env.STX_MARKET_E2E === "1";
+export const MARKET = STX_MARKET ? "stx-sip010" : "mock-usdc";
 export const BTC = "mock-btc";
 export const ETH = "mock-eth";
 export const STX = "stx-sip010";
-export const COLLATERALS = [BTC, ETH, STX];
+export const COLLATERALS = STX_MARKET ? [BTC, ETH] : [BTC, ETH, STX];
+/** Raw market-token units per dollar at the profile's market price. */
+export const MARKET_UNIT = STX_MARKET ? 1_000_000n : 100_000_000n;
+export const MARKET_DECIMALS = STX_MARKET ? 6n : 8n;
 
 export type CollateralConfig = {
   maxLtv: bigint;
@@ -53,7 +57,9 @@ export type MarketProfile = {
 
 /** Live USDCx parameters. mock-btc is the local stand-in for sBTC, the live collateral. */
 export const USDCX: MarketProfile = {
-  name: "USDCx production (SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0)",
+  name: STX_MARKET
+    ? "STX market (stx-sip010 market token, sBTC collateral; devnet swap profile)"
+    : "USDCx production (SPZYYJNG83VASG6YXR15R8PK8C8KMQGSPF2HNPS0)",
   protocolReservePercentage: 25_000_000n,
   ir: {
     slope1: 40_000_000_000n,
@@ -85,12 +91,19 @@ export const USDCX: MarketProfile = {
     // Live rewards are zero (slope2 is one negative unit), so no staked interest would ever accrue.
     rewardParams: { slope1: -50_000_000n, slope2: -70_000_000n, kink: 70_000_000n, base: 30_000_000n },
     // mock-eth is devnet-only. STX is registered on staging with its own values and not on
-    // production USDCx; the devnet values here are deliberately its own.
-    collateral: {
-      [ETH]: { maxLtv: 50_000_000n, liquidationLtv: 70_000_000n, liquidationPremium: 10_000_000n, decimals: 8n },
-      [STX]: { maxLtv: 50_000_000n, liquidationLtv: 70_000_000n, liquidationPremium: 10_000_000n, decimals: 6n },
-    },
-    collateralCaps: { [ETH]: 50_000_000n, [STX]: 50_000_000n },
+    // production USDCx; the devnet values here are deliberately its own. In the STX-market profile
+    // STX is the market token and must not also be a collateral.
+    collateral: STX_MARKET
+      ? {
+          [ETH]: { maxLtv: 50_000_000n, liquidationLtv: 70_000_000n, liquidationPremium: 10_000_000n, decimals: 8n },
+        }
+      : {
+          [ETH]: { maxLtv: 50_000_000n, liquidationLtv: 70_000_000n, liquidationPremium: 10_000_000n, decimals: 8n },
+          [STX]: { maxLtv: 50_000_000n, liquidationLtv: 70_000_000n, liquidationPremium: 10_000_000n, decimals: 6n },
+        },
+    collateralCaps: STX_MARKET
+      ? { [ETH]: 50_000_000n }
+      : { [ETH]: 50_000_000n, [STX]: 50_000_000n },
   },
 };
 

@@ -9,13 +9,16 @@ import {
   COLLATERALS,
   ETH,
   MARKET,
+  MARKET_DECIMALS,
+  MARKET_UNIT,
   PROFILE,
   STX,
+  STX_MARKET,
   type CapWindows,
   type CollateralConfig,
 } from "./profile.ts";
 
-export { BTC, COLLATERALS, ETH, MARKET, PROFILE, STX };
+export { BTC, COLLATERALS, ETH, MARKET, MARKET_DECIMALS, MARKET_UNIT, PROFILE, STX, STX_MARKET };
 export type { CapWindows, CollateralConfig };
 
 export type Actors = {
@@ -82,6 +85,17 @@ export async function mint(
   amount: bigint,
   to: string | ClarityValue,
 ): Promise<void> {
+  // In the STX-market profile the market token is native STX, which has no mint: fund accounts by a
+  // native transfer (standard principals) or through the generated stx-fund helper (contracts).
+  if (STX_MARKET && token === MARKET) {
+    if (typeof to === "string") {
+      if (to === deployer.address) return; // deployer already holds native STX
+      await chain.transfer(deployer, to, amount);
+    } else {
+      await chain.call(deployer, "stx-fund", "fund", [Cl.uint(amount), to]);
+    }
+    return;
+  }
   await chain.call(deployer, token, "mint", [Cl.uint(amount), typeof to === "string" ? principal(to) : to]);
 }
 
@@ -123,23 +137,25 @@ export async function debtParams(chain: Chain): Promise<{ openInterest: bigint; 
 export async function snapshot(chain: Chain, actors: Actors): Promise<Snapshot> {
   const owners = Object.values(actors).map((a) => a.address);
   const balances: Record<string, Record<string, bigint>> = {};
-  for (const token of [MARKET, BTC, ETH, STX]) {
+  for (const token of [...new Set([MARKET, BTC, ETH, STX])]) {
     balances[token] = {};
     for (const owner of owners) balances[token][owner] = await balanceOf(chain, token, owner);
   }
   const collaterals: Record<string, CollateralConfig> = {};
   for (const token of COLLATERALS) collaterals[token] = await collateralSettingsOf(chain, token);
+  const collateralCaps: Record<string, bigint> = {};
+  for (const token of COLLATERALS) {
+    collateralCaps[token] = asUint(
+      await chain.read("withdrawal-caps-v1", "get-collateral-cap-factor", [contractPrincipal(chain.deployer, token)]),
+    );
+  }
   return {
     balances,
     collaterals,
     caps: {
       refill: asUint(await chain.read("withdrawal-caps-v1", "get-refill-time-window")),
       decay: asUint(await chain.read("withdrawal-caps-v1", "get-decay-time-window")),
-      collateral: {
-        [BTC]: asUint(await chain.read("withdrawal-caps-v1", "get-collateral-cap-factor", [contractPrincipal(chain.deployer, BTC)])),
-        [ETH]: asUint(await chain.read("withdrawal-caps-v1", "get-collateral-cap-factor", [contractPrincipal(chain.deployer, ETH)])),
-        [STX]: asUint(await chain.read("withdrawal-caps-v1", "get-collateral-cap-factor", [contractPrincipal(chain.deployer, STX)])),
-      },
+      collateral: collateralCaps,
     },
     lp: await lpParams(chain),
     debt: await debtParams(chain),
@@ -212,7 +228,7 @@ export async function setup(chain: Chain, actors: Actors): Promise<Snapshot> {
   // The deposits land before the caps are enabled. lp-deposit still sizes the ceiling from the
   // pre-deposit balance, but by the first post-cap deposit the pool already holds 1,510,000, so the
   // ceiling is 302,000 instead of 200 raw and the bucket refills to it (last-debt-bucket-update is 0).
-  const usdc = 100_000_000n;
+  const usdc = MARKET_UNIT;
   await mint(chain, actors.deployer, MARKET, 4_000_000n * usdc, actors.lp.address);
   await mint(chain, actors.deployer, MARKET, 2_000_000n * usdc, actors.staker.address);
   await mint(chain, actors.deployer, MARKET, 1_000_000n * usdc, actors.liquidator.address);
@@ -249,7 +265,7 @@ export async function setup(chain: Chain, actors: Actors): Promise<Snapshot> {
   setPrice(MARKET, 1n);
   setPrice(BTC, 60_000n);
   setPrice(ETH, 3_000n);
-  setPrice(STX, 2n);
+  if (STX !== MARKET) setPrice(STX, 2n);
 
   await chain.call(actors.deployer, "pyth-lazer-oracle", "set-trusted-signers", [
     Cl.list([
@@ -260,7 +276,7 @@ export async function setup(chain: Chain, actors: Actors): Promise<Snapshot> {
     ]),
   ]);
   await chain.call(actors.deployer, "pyth-lazer-oracle", "set-stale-price-threshold", [Cl.uint(WIDE_STALENESS)]);
-  for (const token of [MARKET, BTC, ETH, STX]) {
+  for (const token of [...new Set([MARKET, BTC, ETH, STX])]) {
     const { feedId, minConfidenceRatio } = feedConfig(token);
     await chain.call(actors.deployer, "pyth-adapter-v1", "update-price-feed-id", [
       cp(token),
@@ -312,7 +328,9 @@ export function profileSummary(): Record<string, string | string[]> {
       `withdrawal finalization ${PROFILE.test.withdrawalFinalizationPeriod} blocks, from setup (live ${PROFILE.withdrawalFinalizationPeriod})`,
       `cap windows ${PROFILE.test.capWindows.refill}/${PROFILE.test.capWindows.decay}s while the caps scenarios sample them (live ${PROFILE.caps.windows.refill}/${PROFILE.caps.windows.decay}s)`,
       `staking reward params slope1=${PROFILE.test.rewardParams.slope1} slope2=${PROFILE.test.rewardParams.slope2} kink=${PROFILE.test.rewardParams.kink} base=${PROFILE.test.rewardParams.base} inside the staking scenario only, restored after (live rewards are zero)`,
-      `mock-eth is a devnet-only collateral; stx-sip010 is registered on staging with its own values and not on production USDCx. Their settings and 50% collateral caps are test fixtures`
+      STX_MARKET
+        ? `STX-market profile: market token is stx-sip010 priced at $1.00 for the dollar-denominated scenario matrix, sBTC is mock-btc (8 dec), mock-eth is the second devnet-only collateral; STX is not registered as a collateral in this profile. Cap factors/settings are test fixtures`
+        : `mock-eth is a devnet-only collateral; stx-sip010 is registered on staging with its own values and not on production USDCx. Their settings and 50% collateral caps are test fixtures`,
     ],
   };
 }

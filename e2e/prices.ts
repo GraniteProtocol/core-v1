@@ -1,6 +1,7 @@
 import { buildEvmUpdate, buildLazerPayload, PROP, type FeedSpec } from "../tests/lazer.ts";
 import type { Chain } from "./chain.ts";
 import { asUint } from "./values.ts";
+import { BTC, ETH, MARKET, STX } from "./profile.ts";
 
 export const PRICE_DECIMALS = 8;
 const SCALING_FACTOR = 100_000_000n;
@@ -44,10 +45,10 @@ export function resetPrices(): void {
 /** The market's starting prices; scenarios reset to these so one cannot skew the next. */
 export function resetToBaseline(): void {
   registry.clear();
-  setPrice("mock-usdc", 1n);
-  setPrice("mock-btc", 60_000n);
-  setPrice("mock-eth", 3_000n);
-  setPrice("stx-sip010", 2n);
+  setPrice(MARKET, 1n);
+  setPrice(BTC, 60_000n);
+  setPrice(ETH, 3_000n);
+  if (STX !== MARKET) setPrice(STX, 2n);
 }
 
 /** Whole-dollar price (BigInt) currently set for a token. */

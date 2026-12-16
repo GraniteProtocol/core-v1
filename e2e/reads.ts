@@ -2,6 +2,7 @@ import { Cl } from "@stacks/transactions";
 import type { Chain } from "./chain.ts";
 import { convertedPrice } from "./prices.ts";
 import { collateralSettingsIfConfigured } from "./setup.ts";
+import { MARKET, MARKET_DECIMALS } from "./profile.ts";
 import { asList, asOptional, asPrincipal, asTuple, asUint, okUint } from "./values.ts";
 
 export type Position = {
@@ -64,7 +65,7 @@ export async function healthOf(chain: Chain, user: string): Promise<Health | nul
   const totalDebtShares = asUint(debt["total-debt-shares"]);
   const currentDebt =
     totalDebtShares === 0n ? position.debtShares : ceilDiv(openInterest * position.debtShares, totalDebtShares);
-  const marketPrice = convertedPrice("mock-usdc");
+  const marketPrice = convertedPrice(MARKET);
   const currentDebtAdjusted = ceilDiv(currentDebt * marketPrice, SCALING);
 
   let totalLiquidLtv = 0n;
@@ -84,7 +85,10 @@ export async function healthOf(chain: Chain, user: string): Promise<Health | nul
       decimals = config.decimals;
     }
     const rawValue = (amount * price) / SCALING;
-    const fixedValue = decimals > 8n ? rawValue / 10n ** (decimals - 8n) : rawValue * 10n ** (8n - decimals);
+    const fixedValue =
+      decimals > MARKET_DECIMALS
+        ? rawValue / 10n ** (decimals - MARKET_DECIMALS)
+        : rawValue * 10n ** (MARKET_DECIMALS - decimals);
     totalLiquidLtv += (fixedValue * liquidationLtv) / SCALING;
     totalMaxLtv += (fixedValue * maxLtv) / SCALING;
   }
