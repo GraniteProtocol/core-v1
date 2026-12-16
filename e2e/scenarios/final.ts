@@ -3,7 +3,7 @@ import { newAccount, fundAccount } from "../accounts.ts";
 import type { Account } from "../keys.ts";
 import type { Chain } from "../chain.ts";
 import type { Scenario } from "../scenario.ts";
-import { BTC, MARKET, MARKET_UNIT, PROFILE, collateralSettingsOf, lpParams, mint } from "../setup.ts";
+import { BTC, MARKET, MARKET_UNIT, PROFILE, STX_MARKET, collateralSettingsOf, lpParams, mint } from "../setup.ts";
 import { addCollateral, borrow, deposit, finalizeUnstake, initiateUnstake, liquidate, stake } from "../actors.ts";
 import { registerProbeUser } from "../invariants.ts";
 import { asBool, asOk, asOptional, asPrincipal, asTuple, asUint } from "../values.ts";
@@ -310,7 +310,10 @@ export const wipedUnstake: Scenario = {
       const needed = totalShares === 0n ? totalStaked : (totalStaked * totalAssets) / totalShares;
       const debt = needed * 4n + 10_000n * USDC;
       // At the $1 market price, sats for 2x coverage at $60k/BTC: debt/MARKET_UNIT dollars * 2 * 1e8 / 60000.
-      const btcCollateral = (debt * 2n * (100_000_000n / MARKET_UNIT)) / 60_000n + 100_000_000n;
+      // The default USDCX profile keeps its original 4x-coverage expression unchanged.
+      const btcCollateral = STX_MARKET
+        ? (debt * 2n * (100_000_000n / MARKET_UNIT)) / 60_000n + 100_000_000n
+        : (debt * 2n) / 30_000n + 100_000_000n;
       const borrower = newAccount("wiped-unstake-borrower");
       registerProbeUser(borrower.address);
       await ctx.step("fund the borrower", () => fundAccount(chain, actors.deployer, borrower));

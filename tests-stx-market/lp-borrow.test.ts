@@ -620,8 +620,6 @@ describe("STX market token: liquidity provider", () => {
 
     const ceiling =
       (stxBalance(STATE) * 20_000_000n) / 100_000_000n;
-    expect(capBucket("get-lp-bucket"), "bucket ceiling is 20% of state-v1's balance")
-      .toBeGreaterThanOrEqual(0n);
 
     const over = tryWithdraw(ceiling + 1n, lp);
     expect(over.result, "above cap rejected").toBeErr(Cl.uint(120002));

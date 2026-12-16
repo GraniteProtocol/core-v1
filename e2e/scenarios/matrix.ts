@@ -40,6 +40,9 @@ import { asBool, asOptional, asPrincipal, asTuple, asUint, okUint } from "../val
 const USDC = MARKET_UNIT;
 const UNIT = 100_000_000n;
 const HUNDRED_PCT = 100_000_000n;
+// In the STX-market profile the market token is native STX, so the tx fee comes out of the same
+// balance; in the default profile the fee is paid in STX while the market token is a SIP-010 mock.
+const MARKET_FEE = STX_MARKET ? DEFAULT_FEE : 0n;
 const LIQUIDATION_BLOCK_GAP = 6;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -961,7 +964,7 @@ scenario("lp-variants", async (ctx) => {
   await ctx.assert(
     "deposit debits the sender and mints to the recipient",
     // The sender pays the tx fee from the native-STX market-token balance.
-    senderAfter === senderBefore - 100_000n * USDC - DEFAULT_FEE && recipientLpAfter > recipientLpBefore,
+    senderAfter === senderBefore - 100_000n * USDC - MARKET_FEE && recipientLpAfter > recipientLpBefore,
     `sender ${senderBefore} -> ${senderAfter}, recipient lp ${recipientLpBefore} -> ${recipientLpAfter}`,
   );
 
@@ -997,7 +1000,7 @@ scenario("lp-variants", async (ctx) => {
     // The recipient sends the transaction, so its native-STX balance also carries the fee; the
     // pool's total-assets and the payout is the full convert-to-assets figure.
     (await lpBalance(chain, recipient.address)) === sharesBefore - half &&
-      paid === expected - DEFAULT_FEE &&
+      paid === expected - MARKET_FEE &&
       assetsBefore - asUint(paramsAfter["total-assets"]) === expected,
     `expected ${expected}, got ${paid}, assets ${assetsBefore} -> ${asUint(paramsAfter["total-assets"])}`,
   );
@@ -1171,7 +1174,7 @@ scenario("state-admin-reserve", async (ctx) => {
     "deposit-to-reserve moves tokens in and raises the reserve",
     (await reserve()) === reserveBefore + depositAmount &&
       // The deployer sends the tx, so the native-STX market-token balance also carries the fee.
-      (await deployerBalance()) === balanceBefore - depositAmount - DEFAULT_FEE &&
+      (await deployerBalance()) === balanceBefore - depositAmount - MARKET_FEE &&
       (await cash()) === cashBefore + depositAmount,
     `reserve ${reserveBefore} -> ${await reserve()}, cash ${cashBefore} -> ${await cash()}`,
   );
@@ -1182,7 +1185,7 @@ scenario("state-admin-reserve", async (ctx) => {
   await ctx.assert(
     "withdraw-from-reserve pays the governance and lowers the reserve",
     (await reserve()) === beforeWithdraw.reserve - withdrawAmount &&
-      (await deployerBalance()) === beforeWithdraw.balance + withdrawAmount - DEFAULT_FEE &&
+      (await deployerBalance()) === beforeWithdraw.balance + withdrawAmount - MARKET_FEE &&
       (await cash()) === beforeWithdraw.cash - withdrawAmount,
     `reserve ${beforeWithdraw.reserve} -> ${await reserve()}`,
   );

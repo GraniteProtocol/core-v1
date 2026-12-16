@@ -55,8 +55,14 @@ function writeProject(targetDir: string): string {
 
   const manifestText = readFileSync(join(REPO_ROOT, "Clarinet.toml"), "utf8") + STX_FUND_MANIFEST_ENTRY;
   writeFileSync(join(targetDir, "Clarinet.toml"), manifestText);
-  if (existsSync(join(REPO_ROOT, "settings"))) {
-    cpSync(join(REPO_ROOT, "settings"), join(targetDir, "settings"), { recursive: true });
+  // Copy only the simulation settings the generated project needs. Never copy Mainnet.toml: it is
+  // gitignored and holds live deployer mnemonics.
+  for (const file of ["Devnet.toml", "Testnet.toml"]) {
+    const from = join(REPO_ROOT, "settings", file);
+    if (existsSync(from)) {
+      mkdirSync(join(targetDir, "settings"), { recursive: true });
+      cpSync(from, join(targetDir, "settings", file));
+    }
   }
   copyTree(join(REPO_ROOT, "contracts"), join(targetDir, "contracts"), (rel, text) => {
     if (SKIP_SUBSTITUTION.has(rel)) return text;

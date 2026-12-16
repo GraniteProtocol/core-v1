@@ -41,30 +41,49 @@ export const STATE = `${deployer}.state-v1`;
 
 export const WIDE_CAP = 10_000_000_000_000n;
 
+/** Strict decoder for an `(ok uint)` response; a contract err throws instead of decoding as data. */
+const okUintValue = (result: any, label: string): bigint => {
+  if (result && (result.type === "ok" || result.type === "ResponseOk")) {
+    const inner = result.value;
+    if (inner && inner.type === "uint") return inner.value as bigint;
+    throw new Error(`${label} returned a non-uint ok: ${JSON.stringify(result)}`);
+  }
+  throw new Error(`${label} failed: ${JSON.stringify(result)}`);
+};
+
+/** Strict decoder for a read-only that returns a plain uint (no ok wrapper). */
+const plainUintValue = (result: any, label: string): bigint => {
+  if (result && result.type === "uint") return result.value as bigint;
+  if (result && (result.type === "ok" || result.type === "ResponseOk")) {
+    const inner = result.value;
+    if (inner && inner.type === "uint") return inner.value as bigint;
+  }
+  throw new Error(`${label} did not return a uint: ${JSON.stringify(result)}`);
+};
+
 export const stxBalance = (who: string): bigint =>
-  (
-    simnet.callReadOnlyFn(MARKET, "get-balance", [Cl.principal(who)], deployer)
-      .result as any
-  ).value.value as bigint;
+  okUintValue(
+    simnet.callReadOnlyFn(MARKET, "get-balance", [Cl.principal(who)], deployer).result,
+    `${MARKET}.get-balance(${who})`
+  );
 
 export const tokenBalance = (token: string, who: string): bigint =>
-  (
-    simnet.callReadOnlyFn(token, "get-balance", [Cl.principal(who)], deployer)
-      .result as any
-  ).value.value as bigint;
+  okUintValue(
+    simnet.callReadOnlyFn(token, "get-balance", [Cl.principal(who)], deployer).result,
+    `${token}.get-balance(${who})`
+  );
 
 export const supplyOf = (token: string): bigint =>
-  (
-    simnet.callReadOnlyFn(token, "get-total-supply", [], deployer)
-      .result as any
-  ).value.value as bigint;
+  okUintValue(
+    simnet.callReadOnlyFn(token, "get-total-supply", [], deployer).result,
+    `${token}.get-total-supply`
+  );
 
-export const readOkUint = (contract: string, fn: string, args: any[] = []): bigint => {
-  const res = simnet.callReadOnlyFn(contract, fn, args, deployer);
-  const result = res.result as any;
-  if (result.type === "ok" || result.type === "ResponseOk") return result.value as bigint;
-  return result.value as bigint;
-};
+export const readOkUint = (contract: string, fn: string, args: any[] = []): bigint =>
+  plainUintValue(
+    simnet.callReadOnlyFn(contract, fn, args, deployer).result,
+    `${contract}.${fn}`
+  );
 
 /** Registers the token's Lazer feed and pins its 8-decimal fixed-point price. */
 export const setFixedPrice = (token: string, fixedPrice: bigint): void => {
@@ -307,7 +326,10 @@ export const positionOf = (user: string): any => {
     [Cl.principal(user)],
     deployer
   );
-  return (res.result as any).value?.value ?? null;
+  const result = res.result as any;
+  if (result.type === "none") return null;
+  if (result.type === "some") return result.value.value;
+  throw new Error(`state-v1.get-user-position(${user}) failed: ${JSON.stringify(result)}`);
 };
 
 export const userCollateralOf = (user: string, token = SBTC): bigint | null => {
@@ -317,14 +339,17 @@ export const userCollateralOf = (user: string, token = SBTC): bigint | null => {
     [Cl.principal(user), Cl.contractPrincipal(deployer, token)],
     deployer
   );
-  const inner = (res.result as any).value;
-  if (!inner || inner.type === "none") return null;
-  return inner.value.amount.value as bigint;
+  const result = res.result as any;
+  if (result.type === "none") return null;
+  if (result.type === "some") return result.value.value.amount.value as bigint;
+  throw new Error(`state-v1.get-user-collateral(${user}, ${token}) failed: ${JSON.stringify(result)}`);
 };
 
 export const lpParams = (): { totalAssets: bigint; totalShares: bigint } => {
   const res = simnet.callReadOnlyFn("state-v1", "get-lp-params", [], deployer);
-  const v = (res.result as any).value;
+  const result = res.result as any;
+  if (result.type !== "tuple") throw new Error(`state-v1.get-lp-params failed: ${JSON.stringify(result)}`);
+  const v = result.value;
   return {
     totalAssets: v["total-assets"].value as bigint,
     totalShares: v["total-shares"].value as bigint,
@@ -333,7 +358,9 @@ export const lpParams = (): { totalAssets: bigint; totalShares: bigint } => {
 
 export const debtParams = (): { openInterest: bigint; totalDebtShares: bigint } => {
   const res = simnet.callReadOnlyFn("state-v1", "get-debt-params", [], deployer);
-  const v = (res.result as any).value;
+  const result = res.result as any;
+  if (result.type !== "tuple") throw new Error(`state-v1.get-debt-params failed: ${JSON.stringify(result)}`);
+  const v = result.value;
   return {
     openInterest: v["open-interest"].value as bigint,
     totalDebtShares: v["total-debt-shares"].value as bigint,
@@ -531,7 +558,7 @@ export const setCaps = (opts: {
 export const capBucket = (getter: string, collateralToken?: string): bigint => {
   const args = collateralToken ? [Cl.contractPrincipal(deployer, collateralToken)] : [];
   const res = simnet.callReadOnlyFn("withdrawal-caps-v1", getter, args, deployer);
-  return (res.result as any).value as bigint;
+  return plainUintValue(res.result, `withdrawal-caps-v1.${getter}`);
 };
 
 export const initStaking = (finalizationPeriod = 4): void => {
@@ -580,17 +607,15 @@ export const finalizeUnstake = (
   return res;
 };
 
-export const stakedLpBalance = (user: string): bigint =>
-  (
-    simnet.callReadOnlyFn("staking-v1", "get-balance", [Cl.principal(user)], deployer)
-      .result as any
-  ).value.value as bigint;
+export const stakedLpBalance = (user: string): bigint => {
+  const res = simnet.callReadOnlyFn("staking-v1", "get-balance", [Cl.principal(user)], deployer);
+  return okUintValue(res.result, `staking-v1.get-balance(${user})`);
+};
 
-export const lpTokenBalance = (user: string): bigint =>
-  (
-    simnet.callReadOnlyFn("state-v1", "get-balance", [Cl.principal(user)], deployer)
-      .result as any
-  ).value.value as bigint;
+export const lpTokenBalance = (user: string): bigint => {
+  const res = simnet.callReadOnlyFn("state-v1", "get-balance", [Cl.principal(user)], deployer);
+  return okUintValue(res.result, `state-v1.get-balance(${user})`);
+};
 
 export const allowFlashCallback = (contractName = "mock-flash-loan-callback"): void => {
   const res = simnet.callPublicFn(

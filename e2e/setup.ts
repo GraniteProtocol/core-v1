@@ -89,7 +89,13 @@ export async function mint(
   // native transfer (standard principals) or through the generated stx-fund helper (contracts).
   if (STX_MARKET && token === MARKET) {
     if (typeof to === "string") {
-      if (to === deployer.address) return; // deployer already holds native STX
+      if (to === deployer.address) {
+        const held = await balanceOf(chain, MARKET, deployer.address);
+        if (held < amount) {
+          throw new Error(`deployer holds ${held} STX, cannot self-fund ${amount}`);
+        }
+        return;
+      }
       await chain.transfer(deployer, to, amount);
     } else {
       await chain.call(deployer, "stx-fund", "fund", [Cl.uint(amount), to]);
