@@ -1407,6 +1407,65 @@ describe("STX as market token: native facade, liquidity and governance", () => {
         ).result
       ).toStrictEqual(Cl.uint(60_000_000));
     });
+
+    it("rejects a market-token collateral proposal and still executes a mock-btc collateral proposal", () => {
+      initialize_governance(gov, guardian, deployer);
+      state_set_governance_contract(deployer);
+
+      // The market token cannot be registered as collateral: the proposal is rejected before
+      // anything is stored.
+      const marketRes = simnet.callPublicFn(
+        "governance-v1",
+        "initiate-proposal-to-update-collateral-settings",
+        [
+          Cl.contractPrincipal(deployer, "stx-sip010"),
+          Cl.uint(55_000_000),
+          Cl.uint(68_000_000),
+          Cl.uint(12_000_000),
+          Cl.uint(10),
+        ],
+        gov
+      );
+      expect(marketRes.result, "market-token collateral proposal rejected").toBeErr(
+        Cl.uint(40021)
+      );
+      const marketCollateral = simnet.callReadOnlyFn(
+        "state-v1",
+        "get-collateral",
+        [Cl.contractPrincipal(deployer, "stx-sip010")],
+        deployer
+      ).result;
+      expect(marketCollateral.type, "no collateral settings stored for the market token").toBe(
+        "none"
+      );
+
+      // A regular collateral proposal against mock-btc still goes through the full flow.
+      const btcRes = simnet.callPublicFn(
+        "governance-v1",
+        "initiate-proposal-to-update-collateral-settings",
+        [
+          Cl.contractPrincipal(deployer, "mock-btc"),
+          Cl.uint(55_000_000),
+          Cl.uint(68_000_000),
+          Cl.uint(12_000_000),
+          Cl.uint(10),
+        ],
+        gov
+      );
+      expect(btcRes.result.type, "mock-btc collateral proposal created").toBe("ok");
+      executeTimeLocked(btcRes, gov);
+      const btcAfter = simnet.callReadOnlyFn(
+        "state-v1",
+        "get-collateral",
+        [Cl.contractPrincipal(deployer, "mock-btc")],
+        deployer
+      ).result;
+      expect(btcAfter.type).toBe("some");
+      const btc = btcAfter.value.value;
+      expect(btc["max-ltv"].value).toBe(55_000_000n);
+      expect(btc["liquidation-ltv"].value).toBe(68_000_000n);
+      expect(btc["liquidation-premium"].value).toBe(12_000_000n);
+    });
   });
 
   // ---------------------------------------------------------------------------
