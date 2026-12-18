@@ -34,7 +34,7 @@ import {
 } from "../setup.ts";
 import { priceUpdate, resetToBaseline, setPrice, setPriceRaw, type PriceUpdateOptions } from "../prices.ts";
 import { borrowCapacityOf, healthOf, lpBalance, positionOf, stakedBalance, tokenBalance, totalStakedLpTokens, userCollateral } from "../reads.ts";
-import { registerProbeUser, suspendExitability } from "../invariants.ts";
+import { recordDonation, registerProbeUser, suspendExitability } from "../invariants.ts";
 import { asBool, asOptional, asPrincipal, asTuple, asUint, okUint } from "../values.ts";
 
 const USDC = MARKET_UNIT;
@@ -121,10 +121,10 @@ async function proposeAndExecute(
   await ctx.assert(`${label} took effect`, await verify(), `${label} did not change state`);
 }
 
-/** The bucket's cap: liquidity held by state-v1 times the factor. */
+/** The LP bucket's cap: tracked total-assets times the factor. */
 async function lpCapMax(chain: Chain, factor: bigint): Promise<bigint> {
-  const liquidity = await tokenBalance(chain, MARKET, stateContract(chain));
-  return (liquidity * factor) / HUNDRED_PCT;
+  const { totalAssets } = await lpParams(chain);
+  return (totalAssets * factor) / HUNDRED_PCT;
 }
 
 async function collateralCapMax(chain: Chain, token: string, factor: bigint): Promise<bigint> {
@@ -144,6 +144,26 @@ scenario("lp-withdraw-cap", async (ctx) => {
   // The windows are block-time seconds and blocks arrive every ~5s. Sample mid-window (partial
   // movement) and at the endpoint (fully decayed/refilled) so a 2x-3x rate error cannot hide.
   const bucketAfterDeposit = asUint(await chain.read("withdrawal-caps-v1", "get-lp-bucket"));
+  const donation = 500_000n * USDC;
+  const totalAssetsBeforeDonation = (await lpParams(chain)).totalAssets;
+  const rawBeforeDonation = await tokenBalance(chain, MARKET, stateContract(chain));
+  const capBeforeDonation = await lpCapMax(chain, factor);
+  await ctx.step("donate market tokens directly to state-v1", async () => {
+    await mint(chain, actors.deployer, MARKET, donation, Cl.contractPrincipal(chain.deployer, "state-v1"));
+    recordDonation(donation);
+  });
+  const rawAfterDonation = await tokenBalance(chain, MARKET, stateContract(chain));
+  await ctx.assert(
+    "the donation landed in state-v1",
+    rawAfterDonation - rawBeforeDonation === donation,
+    `raw ${rawBeforeDonation} -> ${rawAfterDonation}`,
+  );
+  await ctx.assert(
+    "the donation leaves total-assets and the LP cap ceiling unchanged",
+    (await lpParams(chain)).totalAssets === totalAssetsBeforeDonation &&
+      (await lpCapMax(chain, factor)) === capBeforeDonation,
+    `assets ${totalAssetsBeforeDonation} -> ${(await lpParams(chain)).totalAssets} cap ${capBeforeDonation} -> ${await lpCapMax(chain, factor)}`,
+  );
   await ctx.step("wait half the decay window", () => sleep(7_000));
   // The bucket only syncs inside a successful call; an aborted one rolls its sync back.
   await ctx.step("withdraw one unit to sync the bucket", () => withdraw(chain, lp, 1n));
@@ -665,6 +685,127 @@ scenario("caps", async (ctx) => {
   await ctx.step("restore the live debt cap", () =>
     callAsDeployer(chain, actors.deployer, "withdrawal-caps-v1", "set-debt-cap", [Cl.uint(PROFILE.caps.debt)]),
   );
+  await ctx.step("restore live cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.caps.windows));
+});
+
+scenario("lp-cap-borrow-repay", async (ctx) => {
+  const { chain, actors } = ctx;
+  const factor = HUNDRED_PCT / 10n;
+  await ctx.step("use test cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.test.capWindows));
+  await ctx.step("set lp cap 10%", () =>
+    callAsDeployer(chain, actors.deployer, "withdrawal-caps-v1", "set-lp-cap", [Cl.uint(factor)]),
+  );
+  const lp = await fund(ctx, "cap-roundtrip-lp", { usdc: 1_500_000n * USDC });
+  await ctx.step("lp deposits 1,500,000", () => deposit(chain, lp, 1_500_000n * USDC));
+  const borrower = await fund(ctx, "cap-roundtrip-borrower", { btc: 5n * UNIT, usdc: 1_000n * USDC });
+  await ctx.step("add 5 BTC", () => addCollateral(chain, borrower, BTC, 5n * UNIT));
+  await ctx.step("wait past the cap windows", () => sleep(45_000));
+  await ctx.step("withdraw one unit to sync the LP bucket", () => withdraw(chain, lp, 1n));
+  const bucketBefore = asUint(await chain.read("withdrawal-caps-v1", "get-lp-bucket"));
+  const ceilingBefore = await lpCapMax(chain, factor);
+  await ctx.assert(
+    "LP bucket sits within one unit of the total-assets ceiling before the drain",
+    absDiff(bucketBefore, ceilingBefore) <= 1n,
+    `bucket ${bucketBefore} cap ${ceilingBefore}`,
+  );
+  const drain = ceilingBefore / 2n;
+  await ctx.step("withdraw half the ceiling to leave the LP bucket below max", () =>
+    withdraw(chain, lp, drain),
+  );
+  const drainedBucket = asUint(await chain.read("withdrawal-caps-v1", "get-lp-bucket"));
+  const ceilingAfterDrain = await lpCapMax(chain, factor);
+  await ctx.assert(
+    "the LP bucket sits below the total-assets ceiling after the drain",
+    drainedBucket < ceilingAfterDrain,
+    `bucket ${drainedBucket} cap ${ceilingAfterDrain}`,
+  );
+  await ctx.step("borrower borrows 100,000", () => borrow(chain, borrower, 100_000n * USDC), "debt");
+  await ctx.step("wait past the refill window", () => sleep(45_000));
+  await ctx.step("repay the loan in full", () => repay(chain, borrower, 10n ** 30n), "debt");
+  const bucketAfter = asUint(await chain.read("withdrawal-caps-v1", "get-lp-bucket"));
+  const ceilingAfter = await lpCapMax(chain, factor);
+  await ctx.assert(
+    "borrow and repay refill the LP bucket to the tracked total-assets ceiling",
+    absDiff(bucketAfter, ceilingAfter) <= 1n,
+    `bucket ${bucketAfter} cap ${ceilingAfter}`,
+  );
+  const probe = bucketAfter / 2n;
+  await ctx.step("withdraw half the ceiling honestly", () => withdraw(chain, lp, probe));
+  await ctx.step("deposit the probe back", () => deposit(chain, lp, probe));
+  await ctx.step("restore the live LP cap", () =>
+    callAsDeployer(chain, actors.deployer, "withdrawal-caps-v1", "set-lp-cap", [Cl.uint(PROFILE.caps.lp)]),
+  );
+  await ctx.step("restore live cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.caps.windows));
+});
+
+scenario("debt-cap-lp-round-trip", async (ctx) => {
+  const { chain, actors } = ctx;
+  const roundTrip = 150_000n * USDC;
+  await ctx.step("use test cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.test.capWindows));
+  const factor = asUint(await chain.read("withdrawal-caps-v1", "get-debt-cap-factor"));
+  const lp = await fund(ctx, "debt-roundtrip-lp", { usdc: 200_000n * USDC });
+  await ctx.step("lp deposits 200,000", () => deposit(chain, lp, 200_000n * USDC));
+  const borrower = await fund(ctx, "debt-roundtrip-borrower", { btc: 60n * UNIT, usdc: 1_000n * USDC });
+  await ctx.step("add 60 BTC", () => addCollateral(chain, borrower, BTC, 60n * UNIT));
+  await ctx.step("wait past the cap windows", () => sleep(45_000));
+  await ctx.step("lp deposits one unit to sync the debt bucket", () => deposit(chain, lp, 1n));
+  const borrowableBefore = asUint(await chain.read("state-v1", "get-borrowable-balance"));
+  const honestCeiling = (borrowableBefore * factor) / HUNDRED_PCT;
+  const bucketBefore = asUint(await chain.read("withdrawal-caps-v1", "get-debt-bucket"));
+  await ctx.assert(
+    "the debt bucket starts within one unit of the borrowable ceiling",
+    absDiff(bucketBefore, honestCeiling) <= 1n,
+    `bucket ${bucketBefore} ceiling ${honestCeiling}`,
+  );
+  await ctx.step("lp withdraws the round-trip amount", () => withdraw(chain, lp, roundTrip));
+  await ctx.step("lp deposits the round-trip amount back", () => deposit(chain, lp, roundTrip));
+  let debtBucket = asUint(await chain.read("withdrawal-caps-v1", "get-debt-bucket"));
+  await ctx.assert(
+    "a fast withdraw and deposit leave the debt bucket on the ceiling within one unit",
+    absDiff(debtBucket, honestCeiling) <= 1n,
+    `bucket ${debtBucket} ceiling ${honestCeiling}`,
+  );
+  await ctx.step("lp withdraws the round-trip amount again", () => withdraw(chain, lp, roundTrip));
+  await ctx.step("wait past the decay window", () => sleep(25_000));
+  await ctx.step("lp deposits the round-trip amount after the delay", () => deposit(chain, lp, roundTrip));
+  debtBucket = asUint(await chain.read("withdrawal-caps-v1", "get-debt-bucket"));
+  await ctx.assert(
+    "a delayed withdraw and deposit leave the debt bucket on the ceiling within one unit",
+    absDiff(debtBucket, honestCeiling) <= 1n,
+    `bucket ${debtBucket} ceiling ${honestCeiling}`,
+  );
+  const probeBorrow = 5_000n * USDC;
+  await ctx.step("borrower borrows 5,000 to drop below the ceiling", () => borrow(chain, borrower, probeBorrow), "debt");
+  const borrowableAfterBorrow = asUint(await chain.read("state-v1", "get-borrowable-balance"));
+  const postBorrowCeiling = (borrowableAfterBorrow * factor) / HUNDRED_PCT;
+  await ctx.step("wait for elapsed refill time", () => sleep(3_000));
+  await ctx.step("lp withdraws the round-trip amount from the below-ceiling bucket", () =>
+    withdraw(chain, lp, roundTrip),
+  );
+  await ctx.step("wait past the decay window again", () => sleep(25_000));
+  await ctx.step("lp deposits the round-trip amount after the delayed withdraw", () =>
+    deposit(chain, lp, roundTrip),
+  );
+  debtBucket = asUint(await chain.read("withdrawal-caps-v1", "get-debt-bucket"));
+  await ctx.assert(
+    "delayed round trip from a below-ceiling debt bucket, exercising the pre-withdraw debt sync and post-deposit ceiling, lands within one unit of the post-borrow ceiling",
+    absDiff(debtBucket, postBorrowCeiling) <= 1n,
+    `bucket ${debtBucket} ceiling ${postBorrowCeiling}`,
+  );
+  const writtenDown = postBorrowCeiling - (roundTrip * factor) / HUNDRED_PCT;
+  const victimBorrow = (writtenDown + postBorrowCeiling) / 2n;
+  const capacity = await borrowCapacityOf(chain, borrower.address);
+  await ctx.assert(
+    "victim borrow fits capacity",
+    capacity >= victimBorrow,
+    `borrow ${victimBorrow} capacity ${capacity}`,
+  );
+  await ctx.step(
+    "honest borrow above the would-be written-down ceiling succeeds",
+    () => borrow(chain, borrower, victimBorrow),
+    "debt",
+  );
+  await ctx.step("repay the loan in full", () => repay(chain, borrower, 10n ** 30n), "debt");
   await ctx.step("restore live cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.caps.windows));
 });
 

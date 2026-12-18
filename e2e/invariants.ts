@@ -23,6 +23,9 @@ export type AccountingStats = {
 };
 
 let lastDrift: bigint | undefined;
+// Direct donations to state-v1 raise the raw cash balance without backing any claim; scenarios
+// record each one so the accounting invariant compares claimed cash only.
+let cashDonations = 0n;
 let stats: AccountingStats = {
   drift: 0n,
   debtOps: 0,
@@ -35,6 +38,7 @@ let stats: AccountingStats = {
 /** Resets the per-run accounting statistics; called once before a run. */
 export function resetAccounting(): void {
   lastDrift = undefined;
+  cashDonations = 0n;
   stats = {
     drift: 0n,
     debtOps: 0,
@@ -49,9 +53,15 @@ export function accountingStats(): AccountingStats {
   return stats;
 }
 
+/** Records a direct donation to state-v1 so the accounting invariant subtracts it from cash. */
+export function recordDonation(amount: bigint): void {
+  cashDonations += amount;
+}
+
 /** Keeps the run statistics but re-baselines the drift after a devnet restart. */
 export function resetDriftBaseline(): void {
   lastDrift = undefined;
+  cashDonations = 0n;
 }
 
 const abs = (value: bigint): bigint => (value < 0n ? -value : value);
@@ -152,13 +162,13 @@ export type CapsSnapshot = {
 export async function capsSnapshot(chain: Chain): Promise<CapsSnapshot> {
   const stateContract = Cl.contractPrincipal(chain.deployer, "state-v1");
   const cp = (name: string) => Cl.contractPrincipal(chain.deployer, name);
-  const [refill, decay, lpBucket, lpFactor, liquidity, debtBucket, debtFactor, borrowable, ...rest] =
+  const [refill, decay, lpBucket, lpFactor, lpParamsValue, debtBucket, debtFactor, borrowable, ...rest] =
     await Promise.all([
       chain.read("withdrawal-caps-v1", "get-refill-time-window"),
       chain.read("withdrawal-caps-v1", "get-decay-time-window"),
       chain.read("withdrawal-caps-v1", "get-lp-bucket"),
       chain.read("withdrawal-caps-v1", "get-lp-cap-factor"),
-      chain.read(MARKET, "get-balance", [stateContract]),
+      chain.read("state-v1", "get-lp-params"),
       chain.read("withdrawal-caps-v1", "get-debt-bucket"),
       chain.read("withdrawal-caps-v1", "get-debt-cap-factor"),
       chain.read("state-v1", "get-borrowable-balance"),
@@ -182,13 +192,14 @@ export async function capsSnapshot(chain: Chain): Promise<CapsSnapshot> {
   });
   const lpFactorValue = asUint(lpFactor);
   const debtFactorValue = asUint(debtFactor);
+  const lpTotalAssets = asUint(asTuple(lpParamsValue)["total-assets"]);
   return {
     refillWindow: asUint(refill).toString(),
     decayWindow: asUint(decay).toString(),
     lp: {
       bucket: asUint(lpBucket).toString(),
       factor: lpFactorValue.toString(),
-      max: maxOf(okUint(liquidity), lpFactorValue),
+      max: maxOf(lpTotalAssets, lpFactorValue),
     },
     debt: {
       bucket: asUint(debtBucket).toString(),
@@ -335,7 +346,7 @@ export async function checkInvariants(
     ]);
   const lp = asTuple(lpValue);
   const reserve = asUint(reserveValue);
-  const cash = okUint(cashValue);
+  const cash = okUint(cashValue) - cashDonations;
   const debt = asTuple(debtValue);
   const totalAssets = asUint(lp["total-assets"]);
   const openInterest = asUint(debt["open-interest"]);

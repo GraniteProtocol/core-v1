@@ -444,7 +444,7 @@ describe("STX as market token: native facade, liquidity and governance", () => {
     expect(nativeStx(BURN_ADDRESS)).toBe(burnBefore + 10_000n * SIX_DECIMALS);
   });
 
-  it("direct native STX donation to state-v1 inflates free-liquidity and the LP withdrawal cap ceiling while total-assets is unchanged", () => {
+  it("direct native STX donation raises free-liquidity but not the LP withdrawal cap ceiling while total-assets is unchanged", () => {
     deposit(1_000_000n, wallet4); // 1 STX raw -> totalAssets 1_001_000
     setCaps({ lp: 10_000_000 }); // 10%
 
@@ -475,16 +475,20 @@ describe("STX as market token: native facade, liquidity and governance", () => {
     const afterCaps = tupleCV(
       simnet.callReadOnlyFn("utility", "get-market-withdrawal-caps", [Cl.uint(0)], deployer).result
     );
-    expect(tupleUint(afterCaps.value.lp, "max-bucket")).toBe(600_100n); // 10% of 6,001,000
-    expect(tupleUint(afterCaps.value.lp, "new-bucket")).toBe(600_100n);
+    expect(tupleUint(afterCaps.value.lp, "max-bucket")).toBe(100_100n); // 10% of total-assets 1,001,000, not 600,100
+    expect(tupleUint(afterCaps.value.lp, "new-bucket")).toBe(100_100n);
 
-    // The same 150,000 withdrawal now succeeds because sync-lp-bucket reads the native balance.
-    const afterDonation = withdraw(150_000n, wallet4);
-    const stxEv = stxEvents(afterDonation.events);
+    // The 150,000 withdrawal still fails: the donation did not raise the ceiling.
+    const afterDonation = tryWithdraw(150_000n, wallet4);
+    expect(afterDonation.result, "withdraw over the tracked LP cap after donation").toBeErr(Cl.uint(120002));
+
+    // The ceiling itself (100,000 = 10% of total-assets 1,001,000) is withdrawable.
+    const atCeiling = withdraw(100_000n, wallet4);
+    const stxEv = stxEvents(atCeiling.events);
     expect(stxEv[0].data.sender).toBe(STATE);
-    expect(afterDonation.result).toBeOk(Cl.bool(true));
-    expect(lpParams().totalAssets).toBe(851_000n);
-    expect(stxBalance(STATE)).toBe(5_851_000n);
+    expect(atCeiling.result).toBeOk(Cl.bool(true));
+    expect(lpParams().totalAssets).toBe(901_000n);
+    expect(stxBalance(STATE)).toBe(5_901_000n);
     expect(nativeStx(wallet4)).toBeGreaterThan(0n);
   });
 

@@ -231,9 +231,10 @@ export async function setup(chain: Chain, actors: Actors): Promise<Snapshot> {
   }
 
   // 5. Fund the actors from the mock tokens (the market token and both mock collaterals use 8 decimals).
-  // The deposits land before the caps are enabled. lp-deposit still sizes the ceiling from the
-  // pre-deposit balance, but by the first post-cap deposit the pool already holds 1,510,000, so the
-  // ceiling is 302,000 instead of 200 raw and the bucket refills to it (last-debt-bucket-update is 0).
+  // The deposits land before the caps are enabled. lp-deposit sizes the LP ceiling from the
+  // pre-deposit tracked total-assets; by the first post-cap deposit the pool already holds
+  // 1,510,000, so the ceiling is 302,000 instead of the 200 pre-deposit ceiling and the bucket
+  // refills to it (last-debt-bucket-update is 0).
   const usdc = MARKET_UNIT;
   await mint(chain, actors.deployer, MARKET, 4_000_000n * usdc, actors.lp.address);
   await mint(chain, actors.deployer, MARKET, 2_000_000n * usdc, actors.staker.address);
