@@ -537,7 +537,7 @@ describe("withdrawal caps: refill, decay and transient sync", () => {
     expect(debtSync["new-debt-bucket-value"].value).toBe(500n);
     expect(debtSync["inflow"].value).toBe(0n);
 
-    // Pre-deposit STX balance is 1,000 -> LP ceiling 500, plus deposit inflow.
+    // Pre-deposit total-assets is 1,000 -> LP ceiling 500, plus deposit inflow.
     expect(lpBucketStored()).toBe(1_000_000_500n);
     const lpSync = printByAction(res, "sync-lp-bucket");
     expect(lpSync["max-lp-bucket"].value).toBe(500n);
@@ -1022,14 +1022,15 @@ describe("flash loans", () => {
     const repayTokens = liqData.value.value["repay-amount-tokens"].value as bigint;
     expect(repayTokens).toBe(7_719_298_244n);
 
-    const flashFee = ceilFee(REQ);
-    expect(flashFee).toBe(1_000_000n);
+    const flashFee = ceilFee(repayTokens);
+    expect(flashFee).toBe(771_930n);
 
     // The mock liquidator is funded with what liquidation will pull plus the flash fee;
     // the flash loan principal is transferred to it, spent by liquidation, and must still
     // be returned from the liquidator contract's own STX.
     const liquidatorContract = `${deployer}.${FLASH_LIQUIDATOR}`;
     const prefund = repayTokens + flashFee;
+    expect(prefund).toBe(7_720_070_174n);
     simnet.transferSTX(prefund, liquidatorContract, deployer);
 
     const stateBeforeLiq = stxBalance(STATE);
@@ -1043,6 +1044,7 @@ describe("flash loans", () => {
         Cl.buffer(build_price_update()),
         Cl.principal(BORROWER),
         Cl.uint(REQ),
+        Cl.uint(repayTokens),
         Cl.uint(1n),
         Cl.contractPrincipal(deployer, FLASH_LIQUIDATOR),
       ],
@@ -1062,8 +1064,10 @@ describe("flash loans", () => {
     expect(tokenBalance(SBTC, STATE)).toBe(sbtcBefore - seized);
 
     const flashEv = printByAction(res, "flash-loan");
-    expect(flashEv["amount"].value).toBe(REQ);
+    expect(flashEv["amount"].value).toBe(repayTokens);
+    expect(flashEv["amount"].value).toBe(7_719_298_244n);
     expect(flashEv["fee"].value).toBe(flashFee);
+    expect(flashEv["fee"].value).toBe(771_930n);
     expect(flashEv["caller"].value).toBe(liquidatorContract);
   });
 });

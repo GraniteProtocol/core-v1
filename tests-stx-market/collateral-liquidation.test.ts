@@ -1372,14 +1372,13 @@ describe("STX market: liquidation of sBTC collateral", () => {
     advance(5);
 
     const request = 2_500_000_000n; // liquidator-repay-amount in 6-dec USD value
-    const fee = 250_000n; // ceil(2_500_000_000 * 10_000 / 100_000_000)
     const repayTokens = 10_000_000_000n; // 4 * request at $0.25/STX
+    const fee = 1_000_000n; // ceil(repayTokens * 10_000 / 100_000_000)
     // The mock callback has no sBTC->STX swap: it just calls liquidate-collateral
     // and repays the flash loan. Pre-funding stands in for the seized-collateral
-    // swap proceeds. Because mock-liquidator-with-flash-loan reuses the
-    // liquidator-repay-amount VALUE as the flash-loan STX AMOUNT, the required
-    // STX here is repayTokens (4x the flash amount) + fee, not flash amount + fee.
-    const prefund = repayTokens + fee; // 10_000_250_000 raw uSTX
+    // swap proceeds. mock-liquidator-with-flash-loan sizes the flash loan from
+    // repay-amount-tokens, so the required STX is repayTokens + the fee on it.
+    const prefund = repayTokens + fee; // 10_001_000_000 raw uSTX
     giveStx(FLASH_LIQUIDATOR, prefund, wallet5);
     expect(stxBalance(FLASH_LIQUIDATOR)).toBe(prefund);
 
@@ -1393,12 +1392,21 @@ describe("STX market: liquidation of sBTC collateral", () => {
         Cl.buffer(build_price_update()),
         Cl.principal(wallet1),
         Cl.uint(request),
+        Cl.uint(repayTokens),
         Cl.uint(7_857_100n),
         Cl.contractPrincipal(deployer, "mock-liquidator-with-flash-loan"),
       ],
       wallet5
     );
     expect(res.result, "flash-loan-funded liquidation succeeds").toBeOk(Cl.bool(true));
+
+    const flashEv = actionPrints(res, "flash-loan")[0];
+    expect(
+      flashEv["amount"].value,
+      "flash loan is sized from repay-amount-tokens (4x the par request)"
+    ).toBe(10_000_000_000n);
+    expect(flashEv["amount"].value).toBe(4n * request);
+    expect(flashEv["fee"].value, "fee is charged on repay-amount-tokens").toBe(1_000_000n);
 
     expect(stxBalance(FLASH_LIQUIDATOR), "pre-funded STX is fully consumed").toBe(0n);
     expect(tokenBalance(SBTC, FLASH_LIQUIDATOR), "the seized sBTC stays in the callback contract").toBe(
@@ -1409,7 +1417,7 @@ describe("STX market: liquidation of sBTC collateral", () => {
     expect(stxBalance(wallet5), "the EOA caller spends nothing beyond its prefund transfer").toBe(
       wallet5StxBefore
     );
-    // Net state STX: -request (flash loan out) + repayTokens (liquidation) + request (flash repay).
+    // Net state STX: flash loan out and back cancel; liquidation adds repayTokens.
     expect(stxBalance(STATE)).toBe(stateStxBefore + repayTokens);
 
     expect(userCollateralOf(wallet1, SBTC)).toBe(ONE_BTC - 7_857_100n);
@@ -1419,5 +1427,122 @@ describe("STX market: liquidation of sBTC collateral", () => {
     expect(evs).toHaveLength(1);
     expect(evs[0]["liquidator"].value).toBe(FLASH_LIQUIDATOR);
     expect(evs[0]["bad-debt"].type).toBe("false");
+  });
+
+  it("flash-loan liquidation at STX $0.40 sizes the loan from the quoted repay-amount-tokens", () => {
+    allowFlashCallback("mock-liquidator-with-flash-loan");
+    deposit(1_000_000n * ONE_STX, wallet4);
+    zeroIr(); // flash-loan fee will be paid to the temporary governance (wallet8)
+    mintSbtc(ONE_BTC, wallet1);
+    addCollateral(SBTC, ONE_BTC, wallet1);
+    borrow(100_000n * ONE_STX, wallet1); // $25,000 at $0.25
+    setPrice(MARKET, 40_000_000n); // STX $0.40: debt $40,000; liquid LTV $32,500 -> unhealthy
+    setPrice(SBTC, 50_000n * EIGHT_DECIMALS); // sBTC $50,000: CV $50,000 >= debt + $5,000 reward
+    advance(5);
+
+    const request = 2_500_000_000n;
+    const data = liquidationData(wallet1, SBTC, request);
+    expect(data.type).toBe("ok");
+    const liq = unwrapToMap(data);
+    expect(liq["repay-amount"].value).toBe(2_500_000_000n);
+    const repayTokens = liq["repay-amount-tokens"].value as bigint;
+    expect(repayTokens, "quote at $0.40 is 2.5x the par request").toBe(6_250_000_000n);
+
+    const fee = 625_000n; // ceil(6_250_000_000 * 10_000 / 100_000_000)
+    const prefund = repayTokens + fee; // 6_250_625_000 raw uSTX
+    giveStx(FLASH_LIQUIDATOR, prefund, wallet5);
+    expect(stxBalance(FLASH_LIQUIDATOR)).toBe(prefund);
+
+    const stateStxBefore = stxBalance(STATE);
+    const govStxBefore = stxBalance(wallet8);
+    const wallet5StxBefore = stxBalance(wallet5);
+    const res = simnet.callPublicFn(
+      "mock-liquidator-with-flash-loan",
+      "liquidate-collateral",
+      [
+        Cl.buffer(build_price_update()),
+        Cl.principal(wallet1),
+        Cl.uint(request),
+        Cl.uint(repayTokens),
+        Cl.uint(5_500_000n),
+        Cl.contractPrincipal(deployer, "mock-liquidator-with-flash-loan"),
+      ],
+      wallet5
+    );
+    expect(res.result, "flash-loan-funded liquidation succeeds").toBeOk(Cl.bool(true));
+
+    const flashEv = actionPrints(res, "flash-loan")[0];
+    expect(
+      flashEv["amount"].value,
+      "flash loan is sized from repay-amount-tokens at $0.40"
+    ).toBe(6_250_000_000n);
+    expect(flashEv["amount"].value).not.toBe(request);
+    expect(flashEv["amount"].value).not.toBe(10_000_000_000n);
+    expect(flashEv["fee"].value, "fee is charged on repay-amount-tokens").toBe(625_000n);
+
+    expect(stxBalance(FLASH_LIQUIDATOR), "pre-funded STX is fully consumed").toBe(0n);
+    expect(tokenBalance(SBTC, FLASH_LIQUIDATOR), "the seized sBTC stays in the callback contract").toBe(
+      5_500_000n
+    );
+    expect(tokenBalance(SBTC, STATE)).toBe(ONE_BTC - 5_500_000n);
+    expect(stxBalance(wallet8), "flash loan fee goes to governance").toBe(govStxBefore + 625_000n);
+    expect(stxBalance(wallet5), "the EOA caller spends nothing beyond its prefund transfer").toBe(
+      wallet5StxBefore
+    );
+    expect(stxBalance(STATE)).toBe(stateStxBefore + 6_250_000_000n);
+
+    expect(userCollateralOf(wallet1, SBTC)).toBe(94_500_000n);
+    const pos = positionOf(wallet1);
+    expect(pos["debt-shares"].value).toBe(93_750_000_000n);
+    expect(pos["borrowed-amount"].value).toBe(93_750_000_000n);
+
+    const evs = actionPrints(res, "liquidate-collateral");
+    expect(evs).toHaveLength(1);
+    expect(evs[0]["liquidator"].value).toBe(FLASH_LIQUIDATOR);
+    expect(evs[0]["bad-debt"].type).toBe("false");
+    expect(evs[0]["repaid-shares"].value).toBe(6_250_000_000n);
+  });
+
+  it("seizes a zero-quote dust collateral through the mock without a flash loan", () => {
+    allowFlashCallback("mock-liquidator-with-flash-loan");
+    registerEth(2_000n * EIGHT_DECIMALS); // $2,000 per ETH, 70/80/10, 8 decimals
+    deposit(1_000_000n * ONE_STX, wallet4);
+    mintSbtc(1n, wallet1); // 1 sat of sBTC dust
+    addCollateral(SBTC, 1n, wallet1);
+    mint_token("mock-eth", Number(10n * EIGHT_DECIMALS), wallet1);
+    addCollateral(ETH, 10n * EIGHT_DECIMALS, wallet1); // 10 ETH = $20,000; max LTV 70% = $14,000
+    borrow(10_000n * ONE_STX, wallet1); // $2,500 at $0.25
+    // Drop ETH to $100 and price the 1-sat sBTC dust so its 6-decimal value floors to zero.
+    setPrice(ETH, 100n * EIGHT_DECIMALS);
+    setPrice(SBTC, 100n);
+    advance(5);
+
+    const request = 2_500_000_000n;
+    const data = liquidationData(wallet1, SBTC, request);
+    expect(data.type).toBe("ok");
+    const liq = unwrapToMap(data);
+    expect(liq["repay-amount"].value, "zero-quote dust seizure").toBe(0n);
+    expect(liq["repay-amount-tokens"].value).toBe(0n);
+    expect(liq["collateral-to-give"].value).toBe(1n);
+
+    const res = simnet.callPublicFn(
+      "mock-liquidator-with-flash-loan",
+      "liquidate-collateral",
+      [
+        Cl.buffer(build_price_update()),
+        Cl.principal(wallet1),
+        Cl.uint(request),
+        Cl.uint(0n),
+        Cl.uint(0n),
+        Cl.contractPrincipal(deployer, "mock-liquidator-with-flash-loan"),
+      ],
+      wallet5
+    );
+    expect(res.result, "zero-quote dust seizure succeeds without a flash loan").toBeOk(
+      Cl.bool(true)
+    );
+    expect(tokenBalance(SBTC, FLASH_LIQUIDATOR), "dust sBTC seized by the mock").toBe(1n);
+    expect(tokenBalance(SBTC, STATE), "state sBTC dust removed").toBe(0n);
+    expect(userCollateralOf(wallet1, SBTC), "dust collateral book entry zeroed").toBe(0n);
   });
 });

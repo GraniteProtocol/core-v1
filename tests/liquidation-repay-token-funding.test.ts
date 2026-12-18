@@ -43,7 +43,7 @@ const SVB_LOW = 87_350_000n;
 // The requested USD amount and the token amount execute-liquidation pulls for that amount at PRICE_BELOW_ONE.
 const REPAY_USD = 16_666_666_667n;
 const REPAY_TOKENS = 16_668_691_747n;
-const FLASH_FEE = 1_666_667n;
+const FLASH_FEE = 1_666_870n;
 
 const liquidationData = (repayAmount: bigint) =>
   simnet.callReadOnlyFn(
@@ -89,6 +89,7 @@ const runFlashLoan = () =>
       Cl.buffer(build_price_update()),
       Cl.principal(borrower),
       Cl.uint(REPAY_USD),
+      Cl.uint(REPAY_TOKENS),
       Cl.uint(1),
       flashLoanLiquidator,
     ],

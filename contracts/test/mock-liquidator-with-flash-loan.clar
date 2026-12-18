@@ -9,6 +9,7 @@
 (define-data-var liquidator-data (optional {
   update: (buff 8192),
   repay-amount: uint,
+  repay-amount-tokens: uint,
   min-collateral-expected: uint,
   user: principal
 }) none)
@@ -32,6 +33,7 @@
   (update (buff 8192))
   (user principal)
   (liquidator-repay-amount uint)
+  (repay-amount-tokens uint)
   (min-collateral-expected uint)
   (callback <callback-trait>)
 )
@@ -39,10 +41,16 @@
     (var-set liquidator-data (some {
       update: update,
       repay-amount: liquidator-repay-amount,
+      repay-amount-tokens: repay-amount-tokens,
       min-collateral-expected: min-collateral-expected,
       user: user,
     }))
-    (as-contract (try! (contract-call? .flash-loan-v1 flash-loan liquidator-repay-amount callback none)))
+    ;; A valid zero quote (dust seizure) cannot be flash-loaned: seize directly from the mock's
+    ;; own context, which is the same liquidator identity the flash-loan callback path produces.
+    (if (is-eq repay-amount-tokens u0)
+      (try! (contract-call? .liquidator-v1 liquidate-collateral update .mock-btc user liquidator-repay-amount min-collateral-expected))
+      (as-contract (try! (contract-call? .flash-loan-v1 flash-loan repay-amount-tokens callback none)))
+    )
     (ok true)
   )
 )
