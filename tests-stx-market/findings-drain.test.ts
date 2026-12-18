@@ -10,6 +10,7 @@ import {
   lpParams,
   setCaps,
   stxBalance,
+  tryWithdraw,
   wallet1,
   wallet4,
 } from "./helpers.ts";
@@ -108,11 +109,11 @@ describe("STX market token findings", () => {
     expect(lpParams().totalAssets, "LP claims remain backed by the pool").toBe(totalAssetsBefore);
   });
 
-  it("F2: a bare native STX transfer inflates free-liquidity and the LP withdrawal-cap ceiling", () => {
+  it("F2: a bare native STX transfer raises free-liquidity but not the LP withdrawal-cap ceiling", () => {
     const lp = wallet4;
     setCaps({ lp: 20_000_000, refill: 10, decay: 10 }); // 20% LP cap factor, instant windows
     deposit(1_000_000n * 1_000_000n, lp);
-    simnet.mineEmptyBlocks(20); // full decay to max = 20% of state balance
+    simnet.mineEmptyBlocks(20); // full decay to max
     simnet.callPublicFn(
       "liquidity-provider-v1",
       "withdraw",
@@ -124,15 +125,15 @@ describe("STX market token findings", () => {
     const balanceBefore = stxBalance(STATE);
 
     // No contract call: anyone can send native STX directly to state-v1.
-    simnet.transferSTX(500_000n * 1_000_000n, STATE, deployer);
-    expect(stxBalance(STATE), "plain transfer lands in state-v1").toBe(
-      balanceBefore + 500_000n * 1_000_000n
-    );
-    expect(freeLiquidity(), "free-liquidity counts the donation").toBe(
-      balanceBefore + 500_000n * 1_000_000n
-    );
+    const donation = 500_000n * 1_000_000n;
+    simnet.transferSTX(donation, STATE, deployer);
+    expect(stxBalance(STATE), "plain transfer lands in state-v1").toBe(balanceBefore + donation);
+    expect(freeLiquidity(), "free-liquidity counts the donation").toBe(balanceBefore + donation);
+    expect(lpParams().totalAssets, "total-assets is unaffected by the donation").toBe(assetsBefore);
 
     // Sync the LP bucket with a dust withdrawal.
+    const assetsBeforeDust = lpParams().totalAssets;
+    const ceiling = (assetsBeforeDust * 20_000_000n) / 100_000_000n;
     const dust = simnet.callPublicFn(
       "liquidity-provider-v1",
       "withdraw",
@@ -141,12 +142,25 @@ describe("STX market token findings", () => {
     );
     expect(dust.result, "dust withdrawal syncs the bucket").toBeOk(Cl.bool(true));
     const bucketAfter = capBucket("get-lp-bucket");
-    const ceilingAfter = (stxBalance(STATE) * 20_000_000n) / 100_000_000n;
-    expect(bucketAfter, "bucket ceiling rose with the donated balance").toBeGreaterThan(bucketBefore);
-    // The bucket refills to 20% of the donated balance (one unit is then spent by the dust withdrawal).
-    expect(bucketAfter).toBe(ceilingAfter - 1n);
-    // 20% of the donated 500,000 STX appears as new withdrawal allowance, with total-assets unchanged.
-    expect(bucketAfter - bucketBefore).toBeGreaterThan(99_000n * 1_000_000n);
-    expect(lpParams().totalAssets, "total-assets is unaffected by the donation (only the dust withdrawal reduces it)").toBe(assetsBefore - 1n);
+    expect(bucketAfter, "bucket stays at the tracked total-assets ceiling").toBe(ceiling - 1n);
+    expect(bucketAfter, "the donation did not raise the bucket").not.toBeGreaterThan(bucketBefore);
+
+    const postDustAssets = lpParams().totalAssets;
+    expect(postDustAssets, "only the dust withdrawal moved total-assets").toBe(assetsBeforeDust - 1n);
+    const preview = simnet.callReadOnlyFn(
+      "utility",
+      "get-market-withdrawal-caps",
+      [Cl.uint(0)],
+      deployer
+    ).result as any;
+    const previewMax = preview.value.value.lp.value["max-bucket"].value as bigint;
+    expect(previewMax, "utility preview sizes the ceiling from total-assets").toBe(
+      (postDustAssets * 20_000_000n) / 100_000_000n
+    );
+    expect(previewMax).not.toBe((stxBalance(STATE) * 20_000_000n) / 100_000_000n);
+
+    // A withdrawal above the tracked ceiling is rejected.
+    const over = tryWithdraw(ceiling + 1n, lp);
+    expect(over.result, "withdraw above the tracked LP ceiling").toBeErr(Cl.uint(120002));
   });
 });

@@ -97,7 +97,7 @@
     (
       (time-now (try! (get-time-now)))
       (last-ts (var-get last-lp-bucket-update))
-      (total-liquidity (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-FAILED-TO-GET-BALANCE))
+      (total-liquidity (get total-assets (contract-call? .state-v1 get-lp-params)))
       (max-lp-bucket (/ (* total-liquidity (var-get lp-cap-factor)) SCALING-FACTOR))
       (current-bucket (var-get lp-bucket))
       (new-bucket-value (if (>= current-bucket max-lp-bucket) 
@@ -192,7 +192,8 @@
 (define-public (lp-deposit (amount uint))
   (begin
     (asserts! (is-eq contract-caller LP-CONTRACT) ERR-RESTRICTED)
-    ;; Sync before state-v1 credits the deposit, so the ceiling uses the pre-deposit balance.
+    ;; Sync before state-v1 credits the deposit, so the LP ceiling uses pre-deposit total-assets
+    ;; and the debt ceiling uses the pre-deposit borrowable balance.
     (if (is-eq (var-get debt-cap-factor) u0)
       true
       (try! (sync-debt-bucket u0)))
@@ -221,7 +222,8 @@
 (define-public (repay (amount uint))
   (begin
     (asserts! (or (is-eq contract-caller BORROWER-CONTRACT) (is-eq contract-caller LIQUIDATOR-CONTRACT)) ERR-RESTRICTED)
-    ;; Sync before state-v1 credits the repayment, so the ceilings use the pre-repay balance.
+    ;; Sync before state-v1 credits the repayment, so the debt ceiling uses the pre-repay
+    ;; borrowable balance and the LP ceiling follows tracked total-assets.
     (if (is-eq (var-get debt-cap-factor) u0)
       true
       (try! (sync-debt-bucket amount)))

@@ -34,7 +34,7 @@ import {
 } from "../setup.ts";
 import { priceUpdate, resetToBaseline, setPrice, setPriceRaw, type PriceUpdateOptions } from "../prices.ts";
 import { borrowCapacityOf, healthOf, lpBalance, positionOf, stakedBalance, tokenBalance, totalStakedLpTokens, userCollateral } from "../reads.ts";
-import { registerProbeUser, suspendExitability } from "../invariants.ts";
+import { recordDonation, registerProbeUser, suspendExitability } from "../invariants.ts";
 import { asBool, asOptional, asPrincipal, asTuple, asUint, okUint } from "../values.ts";
 
 const USDC = MARKET_UNIT;
@@ -121,10 +121,10 @@ async function proposeAndExecute(
   await ctx.assert(`${label} took effect`, await verify(), `${label} did not change state`);
 }
 
-/** The bucket's cap: liquidity held by state-v1 times the factor. */
+/** The LP bucket's cap: tracked total-assets times the factor. */
 async function lpCapMax(chain: Chain, factor: bigint): Promise<bigint> {
-  const liquidity = await tokenBalance(chain, MARKET, stateContract(chain));
-  return (liquidity * factor) / HUNDRED_PCT;
+  const { totalAssets } = await lpParams(chain);
+  return (totalAssets * factor) / HUNDRED_PCT;
 }
 
 async function collateralCapMax(chain: Chain, token: string, factor: bigint): Promise<bigint> {
@@ -144,6 +144,26 @@ scenario("lp-withdraw-cap", async (ctx) => {
   // The windows are block-time seconds and blocks arrive every ~5s. Sample mid-window (partial
   // movement) and at the endpoint (fully decayed/refilled) so a 2x-3x rate error cannot hide.
   const bucketAfterDeposit = asUint(await chain.read("withdrawal-caps-v1", "get-lp-bucket"));
+  const donation = 500_000n * USDC;
+  const totalAssetsBeforeDonation = (await lpParams(chain)).totalAssets;
+  const rawBeforeDonation = await tokenBalance(chain, MARKET, stateContract(chain));
+  const capBeforeDonation = await lpCapMax(chain, factor);
+  await ctx.step("donate market tokens directly to state-v1", async () => {
+    await mint(chain, actors.deployer, MARKET, donation, Cl.contractPrincipal(chain.deployer, "state-v1"));
+    recordDonation(donation);
+  });
+  const rawAfterDonation = await tokenBalance(chain, MARKET, stateContract(chain));
+  await ctx.assert(
+    "the donation landed in state-v1",
+    rawAfterDonation - rawBeforeDonation === donation,
+    `raw ${rawBeforeDonation} -> ${rawAfterDonation}`,
+  );
+  await ctx.assert(
+    "the donation leaves total-assets and the LP cap ceiling unchanged",
+    (await lpParams(chain)).totalAssets === totalAssetsBeforeDonation &&
+      (await lpCapMax(chain, factor)) === capBeforeDonation,
+    `assets ${totalAssetsBeforeDonation} -> ${(await lpParams(chain)).totalAssets} cap ${capBeforeDonation} -> ${await lpCapMax(chain, factor)}`,
+  );
   await ctx.step("wait half the decay window", () => sleep(7_000));
   // The bucket only syncs inside a successful call; an aborted one rolls its sync back.
   await ctx.step("withdraw one unit to sync the bucket", () => withdraw(chain, lp, 1n));

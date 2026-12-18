@@ -166,6 +166,101 @@ describe("withdrawal caps tests", () => {
     expect(resp).toBeOk(Cl.bool(true));
   });
 
+  it("lp cap ceiling ignores a direct token donation and stays on tracked total-assets", () => {
+    const SCALING = 100_000_000n;
+    const USDC = 100_000_000n;
+    const LP_CAP_FACTOR = 20_000_000n;
+
+    const proposal = simnet.callPublicFn(
+      "governance-v1",
+      "initiate-proposal-to-update-withdrawal-caps-param",
+      [
+        Cl.uint(ACTION_SET_LP_CAP),
+        Cl.tuple({ collateral: Cl.none(), factor: Cl.uint(LP_CAP_FACTOR) }),
+        Cl.uint(1),
+      ],
+      deployer
+    );
+    expect(proposal.result.type).toBe(ClarityType.ResponseOk);
+    execute_proposal(proposal);
+
+    // Deposit 500 USDC.
+    const amount = 500n * USDC;
+    mint_token("mock-usdc", Number(amount), depositor);
+    deposit(Number(amount), depositor);
+
+    // Let the bucket decay to its ceiling, then sync with a dust withdrawal.
+    simnet.mineEmptyBlocks(20);
+    const dust = simnet.callPublicFn(
+      "liquidity-provider-v1",
+      "withdraw",
+      [Cl.uint(1n), Cl.principal(depositor)],
+      depositor
+    );
+    expect(dust.result).toBeOk(Cl.bool(true));
+
+    const rawStateBalance = () =>
+      (
+        simnet.callReadOnlyFn(
+          "mock-usdc",
+          "get-balance",
+          [Cl.contractPrincipal(deployer, "state-v1")],
+          deployer
+        ).result as any
+      ).value.value as bigint;
+    const totalAssets = () =>
+      (
+        simnet.callReadOnlyFn("state-v1", "get-lp-params", [], deployer).result as any
+      ).value["total-assets"].value as bigint;
+
+    const totalAssets0 = totalAssets(); // already net of the dust unit
+    const ceiling = (totalAssets0 * LP_CAP_FACTOR) / SCALING;
+    const rawBefore = rawStateBalance();
+    expect(rawBefore).toBe(totalAssets0);
+
+    // Mint 100 USDC directly to state-v1: it raises the raw balance only.
+    const donation = 100n * USDC;
+    const donate = simnet.callPublicFn(
+      "mock-usdc",
+      "mint",
+      [Cl.uint(donation), Cl.contractPrincipal(deployer, "state-v1")],
+      deployer
+    );
+    expect(donate.result).toBeOk(Cl.bool(true));
+    expect(rawStateBalance(), "raw balance rose by the exact donation").toBe(rawBefore + donation);
+    expect(totalAssets(), "total-assets stayed unchanged").toBe(totalAssets0);
+
+    // After the decay window the utility preview still sizes the LP ceiling from total-assets.
+    simnet.mineEmptyBlocks(20);
+    const caps = simnet.callReadOnlyFn(
+      "utility",
+      "get-market-withdrawal-caps",
+      [Cl.uint(0)],
+      deployer
+    ).result as any;
+    const lpMax = caps.value.value.lp.value["max-bucket"].value as bigint;
+    expect(lpMax).toBe(ceiling);
+    expect(lpMax).not.toBe((rawStateBalance() * LP_CAP_FACTOR) / SCALING);
+
+    // A withdrawal above the tracked ceiling fails; the ceiling itself succeeds.
+    const over = simnet.callPublicFn(
+      "liquidity-provider-v1",
+      "withdraw",
+      [Cl.uint(ceiling + 1n), Cl.principal(depositor)],
+      depositor
+    );
+    expect(over.result).toBeErr(Cl.uint(120002));
+
+    const atCeiling = simnet.callPublicFn(
+      "liquidity-provider-v1",
+      "withdraw",
+      [Cl.uint(ceiling), Cl.principal(depositor)],
+      depositor
+    );
+    expect(atCeiling.result).toBeOk(Cl.bool(true));
+    expect(totalAssets(), "total-assets moved only by the withdrawal").toBe(totalAssets0 - ceiling);
+  });
+
   it("debt cap should allow & block borrowing & update itself correctly", async () => {
     let res = simnet.callPublicFn(
       "governance-v1",

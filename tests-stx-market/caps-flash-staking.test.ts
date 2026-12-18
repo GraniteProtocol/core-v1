@@ -204,12 +204,12 @@ describe("withdrawal caps: LP, debt and collateral buckets", () => {
     baseSetup();
   });
 
-  it("LP bucket: sizes from state-v1 STX, blocks above 20% with u120002, and allows the exact boundary", () => {
+  it("LP bucket: sizes from tracked total-assets, blocks above 20% with u120002, and allows the exact boundary", () => {
     const LP = wallet1;
     setCaps({ lp: 20_000_000, refill: 1200, decay: 600 });
 
-    // Pre-deposit state-v1 STX is the 1,000-unit init dust; the deposit's sync
-    // sizes the ceiling from that pre-deposit balance and adds the deposit as inflow.
+    // Pre-deposit tracked total-assets is the 1,000-unit init dust; the deposit's
+    // sync sizes the ceiling from that pre-deposit total-assets and adds the deposit as inflow.
     const DEP = 1_000_000_000n; // 1,000 STX
     const depRes = deposit(DEP, LP);
     expect(lpBucketStored()).toBe(1_000_000_200n); // 200 (20% of 1000) + DEP
@@ -219,11 +219,12 @@ describe("withdrawal caps: LP, debt and collateral buckets", () => {
     expect(depSync["new-lp-bucket-value"].value).toBe(1_000_000_200n);
 
     expect(stxBalance(STATE)).toBe(1_000_001_000n);
-    const max = (stxBalance(STATE) * 20_000_000n) / 100_000_000n;
+    expect(lpParams().totalAssets).toBe(1_000_001_000n);
+    const max = (lpParams().totalAssets * 20_000_000n) / 100_000_000n;
     expect(max).toBe(200_000_200n);
 
     // After the decay window the stored bucket lands on the new ceiling, and
-    // the utility read computes the same ceiling from the current STX balance.
+    // the utility read computes the same ceiling from tracked total-assets.
     // Simnet advances 10s per block in this environment, so 600s is 60 blocks.
     advance(60);
     const capRead = marketCaps(0n).lp;
@@ -243,7 +244,7 @@ describe("withdrawal caps: LP, debt and collateral buckets", () => {
     // After a full refill window the new ceiling is withdrawable, and a
     // withdrawal strictly inside it succeeds leaving the remainder in the bucket.
     advance(120); // 1,200s at 10s per block
-    const refilledMax = (stxBalance(STATE) * 20_000_000n) / 100_000_000n;
+    const refilledMax = (lpParams().totalAssets * 20_000_000n) / 100_000_000n;
     expect(refilledMax).toBe(160_000_160n);
     withdraw(refilledMax - 1_000n, LP);
     expect(lpBucketStored()).toBe(1_000n);
@@ -477,7 +478,7 @@ describe("withdrawal caps: refill, decay and transient sync", () => {
     expect(stxBalance(STATE)).toBe(1_000_000_999n);
   });
 
-  it("repay syncs the LP bucket against pre-repay STX and credits the debt bucket with inflow, LP inflow zero", () => {
+  it("repay syncs the LP bucket against tracked total-assets and credits the debt bucket with inflow, LP inflow zero", () => {
     const LP = wallet1;
     const BORROWER = wallet2;
     deposit(1_000_000_000n, LP);
@@ -489,25 +490,30 @@ describe("withdrawal caps: refill, decay and transient sync", () => {
 
     expect(stxBalance(STATE)).toBe(1_000_001_000n - BORROW_AMT); // 900_001_000
     expect(borrowableBalance()).toBe(900_001_000n);
+    expect(lpParams().totalAssets).toBe(1_000_001_000n); // borrow does not change total-assets
 
     setCaps({ lp: 50_000_000, debt: 50_000_000, refill: 1200, decay: 600 });
     const res = repay(BORROW_AMT, BORROWER);
 
-    // LP ceiling is 50% of the PRE-repay STX balance (900,001,000 -> 450,000,500).
-    const preRepayCeiling = (900_001_000n * 50_000_000n) / 100_000_000n;
-    expect(preRepayCeiling).toBe(450_000_500n);
-    expect(lpBucketStored()).toBe(preRepayCeiling);
+    // LP ceiling is 50% of tracked total-assets (1,000,001,000 -> 500,000,500), not
+    // 50% of the post-borrow STX balance (900,001,000 -> 450,000,500).
+    const lpCeiling = (lpParams().totalAssets * 50_000_000n) / 100_000_000n;
+    expect(lpCeiling).toBe(500_000_500n);
+    expect(lpBucketStored()).toBe(lpCeiling);
     const lpSync = printByAction(res, "sync-lp-bucket");
-    expect(lpSync["max-lp-bucket"].value).toBe(preRepayCeiling);
+    expect(lpSync["max-lp-bucket"].value).toBe(lpCeiling);
     expect(lpSync["inflow"].value).toBe(0n);
-    expect(lpSync["new-lp-bucket-value"].value).toBe(preRepayCeiling);
+    expect(lpSync["new-lp-bucket-value"].value).toBe(lpCeiling);
 
-    // Debt bucket is the pre-repay ceiling plus the repay inflow as credit.
+    // Debt bucket is the pre-repay borrowable ceiling (50% of 900,001,000 = 450,000,500)
+    // plus the repay inflow as credit.
+    const preRepayDebtCeiling = (900_001_000n * 50_000_000n) / 100_000_000n;
+    expect(preRepayDebtCeiling).toBe(450_000_500n);
     const debtSync = printByAction(res, "sync-debt-bucket");
     expect(debtSync["old-debt-bucket-value"].value).toBe(0n);
     expect(debtSync["inflow"].value).toBe(BORROW_AMT);
     expect(debtSync["new-debt-bucket-value"].value).toBe(
-      preRepayCeiling + BORROW_AMT
+      preRepayDebtCeiling + BORROW_AMT
     );
     expect(debtBucketStored()).toBe(550_000_500n);
 
@@ -688,7 +694,7 @@ describe("withdrawal caps: utility read semantics and asset cap", () => {
     );
   });
 
-  it("asset cap counts total-assets separately; a direct STX transfer raises the LP ceiling without raising total-assets", () => {
+  it("asset cap counts total-assets separately; a direct STX transfer raises free-liquidity but the LP ceiling stays 50% of total-assets", () => {
     const capRes = simnet.callPublicFn(
       "state-v1",
       "update-asset-cap",
@@ -715,20 +721,20 @@ describe("withdrawal caps: utility read semantics and asset cap", () => {
     expect(stxBalance(STATE)).toBe(1_501_000n);
     expect(lpParams().totalAssets).toBe(1_001_000n); // total-assets unchanged
 
-    // Ceiling uses state-v1's STX balance, not total-assets.
+    // Ceiling uses tracked total-assets, not the donation-inflated STX balance.
     const cap = marketCaps(0n).lp;
-    const expectedMax = (1_501_000n * 50_000_000n) / 100_000_000n;
-    expect(expectedMax).toBe(750_500n);
-    expect(cap.maxBucket).toBe(750_500n);
+    const expectedMax = (1_001_000n * 50_000_000n) / 100_000_000n;
+    expect(expectedMax).toBe(500_500n);
+    expect(cap.maxBucket).toBe(500_500n);
     expect(cap.maxBucket).not.toBe(
-      (1_001_000n * 50_000_000n) / 100_000_000n
+      (1_501_000n * 50_000_000n) / 100_000_000n
     );
     expect(cap.oldBucket).toBe(0n);
-    expect(cap.newBucket).toBe(750_500n);
+    expect(cap.newBucket).toBe(500_500n);
 
     // Sync through a 1-unit withdraw and confirm the stored bucket and balances.
     withdraw(1n, LP);
-    expect(lpBucketStored()).toBe(750_499n);
+    expect(lpBucketStored()).toBe(500_499n);
     expect(stxBalance(STATE)).toBe(1_500_999n);
     expect(lpParams().totalAssets).toBe(1_000_999n);
   });
