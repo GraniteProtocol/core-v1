@@ -148,6 +148,20 @@ export const baseSetup = (opts: MarketSetupOptions = {}): void => {
   expect(init.result, "liquidity-provider-v1.initialize").toBeOk(Cl.bool(true));
 };
 
+/** baseSetup without registering the market token's Lazer feed. */
+export const baseSetupWithoutMarketFeed = (): void => {
+  init_pyth(deployer);
+  set_pyth_time_delta(7200, deployer);
+  set_allowed_contracts(deployer);
+  set_asset_cap(deployer, WIDE_CAP);
+  initialize_ir(deployer);
+  initialize_staking_reward(deployer);
+  update_supported_collateral(SBTC, 50_000_000, 65_000_000, 10_000_000, 8, deployer);
+  setFixedPrice(SBTC, SBTC_PRICE);
+  const init = simnet.callPublicFn("liquidity-provider-v1", "initialize", [], deployer);
+  expect(init.result, "liquidity-provider-v1.initialize").toBeOk(Cl.bool(true));
+};
+
 export const deposit = (amount: bigint, user: string): ReturnType<typeof simnet.callPublicFn> => {
   const res = simnet.callPublicFn(
     "liquidity-provider-v1",
