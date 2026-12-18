@@ -1519,6 +1519,7 @@ describe("liquidation tests", () => {
         Cl.buffer(build_price_update()),
         Cl.principal(borrower1),
         Cl.uint(repayAmount),
+        Cl.uint(repayAmount),
         Cl.uint(1),
         flashLoanCallbackContract,
       ],

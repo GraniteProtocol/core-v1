@@ -33,7 +33,7 @@ import {
   setCapWindows,
 } from "../setup.ts";
 import { priceUpdate, resetToBaseline, setPrice, setPriceRaw, type PriceUpdateOptions } from "../prices.ts";
-import { borrowCapacityOf, healthOf, lpBalance, positionOf, stakedBalance, tokenBalance, totalStakedLpTokens, userCollateral } from "../reads.ts";
+import { borrowCapacityOf, healthOf, lpBalance, positionOf, repayAmountTokens, stakedBalance, tokenBalance, totalStakedLpTokens, userCollateral } from "../reads.ts";
 import { recordDonation, registerProbeUser, suspendExitability } from "../invariants.ts";
 import { asBool, asOptional, asPrincipal, asTuple, asUint, okUint } from "../values.ts";
 
@@ -393,17 +393,35 @@ scenario("flash-loan-liquidation", async (ctx) => {
   await ctx.step(`wait ${LIQUIDATION_BLOCK_GAP} blocks`, () => chain.waitBlocks(LIQUIDATION_BLOCK_GAP));
   setPrice(BTC, 35_000n);
   const before = await userCollateral(chain, borrower.address, BTC);
+  const request = 100_000n * USDC;
+  const quote = await repayAmountTokens(chain, borrower.address, BTC, request);
+  const flashMock = `${chain.deployer}.mock-liquidator-with-flash-loan`;
+  const mockBefore = await tokenBalance(chain, MARKET, flashMock);
   await ctx.step("liquidate through the flash-loan callback", async () =>
     callAsDeployer(chain, actors.liquidator, "mock-liquidator-with-flash-loan", "liquidate-collateral", [
       Cl.buffer(await priceUpdate(chain)),
       Cl.principal(borrower.address),
-      Cl.uint(100_000n * USDC),
+      Cl.uint(request),
+      Cl.uint(quote),
       Cl.uint(0),
       Cl.contractPrincipal(chain.deployer, "mock-liquidator-with-flash-loan"),
     ]), "debt",
   );
   const after = await userCollateral(chain, borrower.address, BTC);
   await ctx.assert("flash-loan path seized collateral", after < before, `collateral ${before} -> ${after}`);
+  const mockAfter = await tokenBalance(chain, MARKET, flashMock);
+  const feeBps = asUint(await chain.read("flash-loan-v1", "get-fee"));
+  const fee = (quote * feeBps + 99_999_999n) / 100_000_000n;
+  const delta = mockBefore - mockAfter;
+  const expected = quote + fee;
+  const drift = delta > expected ? delta - expected : expected - delta;
+  // Tolerance sits well below one fee so a mis-sized loan (or a zero quote) still fails, while
+  // covering the interest accrued since the borrow block across the mandatory wait gap.
+  await ctx.assert(
+    "flash loan was sized from the quoted repay-amount-tokens and repaid with fee",
+    drift <= quote / 1_000_000n,
+    `mock ${mockBefore} -> ${mockAfter} (delta ${delta}), quote ${quote}, fee ${fee}, drift ${drift}`,
+  );
   resetToBaseline();
 });
 
