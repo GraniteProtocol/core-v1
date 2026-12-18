@@ -16,6 +16,7 @@
 (define-constant ERR-NO-DEBT (err u20009))
 (define-constant ERR-NOT-TX-SENDER (err u20010))
 (define-constant ERR-ZERO-DEBT-SHARES (err u20011))
+(define-constant ERR-UNEXPECTED-BALANCE-CHANGE (err u20012))
 
 ;; CONSTANTS
 (define-constant SUCCESS (ok true))
@@ -197,6 +198,9 @@
         (user-balance (unwrap! (get user-balance remove-collateral-params) ERR-INSUFFICIENT-BALANCE))
         (prev-amount (get amount user-balance))
         (position (get user-position remove-collateral-params))
+        ;; Registration is validated above; snapshot the balances before any state mutation.
+        (before-market-balance (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE))
+        (before-collateral-balance (unwrap! (contract-call? collateral get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE))
         (remove-user-collateral-info (try! (remove-user-collateral user prev-amount amount collateral-token (get debt-shares position) (get collaterals position) (get borrowed-amount position) (get borrowed-block position))))
         (position-collaterals (get position-collaterals remove-user-collateral-info))
         ;; Price the market asset and the post-removal collaterals from the verified update.
@@ -212,6 +216,7 @@
 
       ;; transfer the collateral tokens to the user
       (try! (contract-call? .state-v1 transfer-to collateral user amount))
+      (try! (assert-collateral-removal-deltas collateral collateral-token before-market-balance before-collateral-balance amount))
       (print {
           collateral: collateral-token,
           amount-removed: amount,
@@ -234,6 +239,37 @@
 ))
 
 ;; PRIVATE FUNCTIONS
+
+;; A hostile collateral must not move the market token; when the collateral is the market token
+;; itself, the payout must lower that shared balance by exactly the amount.
+(define-private (assert-collateral-removal-deltas
+    (collateral <token-trait>)
+    (collateral-token principal)
+    (before-market-balance uint)
+    (before-collateral-balance uint)
+    (amount uint)
+  )
+  (begin
+    (asserts!
+      (is-eq
+        (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE)
+        (if (is-eq collateral-token .mock-usdc)
+          (- before-market-balance amount)
+          before-market-balance
+        )
+      )
+      ERR-UNEXPECTED-BALANCE-CHANGE
+    )
+    (asserts!
+      (is-eq
+        (+ (unwrap! (contract-call? collateral get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE) amount)
+        before-collateral-balance
+      )
+      ERR-UNEXPECTED-BALANCE-CHANGE
+    )
+    SUCCESS
+  )
+)
 
 ;; A split part is subtracted from its bucket by state-v1, so it cannot exceed it.
 (define-private (clamp-to-bucket (part uint) (bucket uint))

@@ -29,6 +29,7 @@
 (define-constant ERR-MISSING-MARKET-PRICE (err u30009))
 (define-constant ERR-NON-ZERO-REPAY-AMOUNT (err u30010))
 (define-constant ERR-LIQUIDATION-NOT-ALLOWED (err u30011))
+(define-constant ERR-UNEXPECTED-BALANCE-CHANGE (err u30012))
 
 ;; PUBLIC FUNCTIONS
 (define-public (batch-liquidate (update (buff 8192)) (collateral <token-trait>) (batch (list 20 (optional {
@@ -155,6 +156,42 @@
 
 
 ;; PRIVATE FUNCTIONS
+
+;; A hostile collateral must not move the market token; when the collateral is the market token
+;; itself, the shared balance moves by repay-amount-tokens minus collateral-to-give.
+(define-private (assert-liquidation-deltas
+    (collateral <token-trait>)
+    (collateral-token principal)
+    (before-market-balance uint)
+    (before-collateral-balance uint)
+    (repay-amount uint)
+    (collateral-to-give uint)
+  )
+  (begin
+    (asserts!
+      (is-eq
+        (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE)
+        (if (is-eq collateral-token .mock-usdc)
+          (- (+ before-market-balance repay-amount) collateral-to-give)
+          (+ before-market-balance repay-amount)
+        )
+      )
+      ERR-UNEXPECTED-BALANCE-CHANGE
+    )
+    (asserts!
+      (is-eq
+        (+ (unwrap! (contract-call? collateral get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE) collateral-to-give)
+        (if (is-eq collateral-token .mock-usdc)
+          (+ before-collateral-balance repay-amount)
+          before-collateral-balance
+        )
+      )
+      ERR-UNEXPECTED-BALANCE-CHANGE
+    )
+    SUCCESS
+  )
+)
+
 (define-private (get-liquidate-params
   (user principal)
   (collateral <token-trait>)
@@ -298,6 +335,8 @@
           (get new-list (contract-call? .state-v1 remove-item (get collaterals position-data) collateral-token))
           (get collaterals position-data)
         ))
+        (before-market-balance (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE))
+        (before-collateral-balance (unwrap! (contract-call? collateral get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE))
       )
       ;; Enforce minimum block gap between borrowing and liquidation
       (asserts! (>= stacks-block-height (+ (get borrowed-block position-for-block-check) MINIMUM-LIQUIDATION-BLOCK-GAP)) ERR-LIQUIDATION-NOT-ALLOWED)
@@ -320,6 +359,7 @@
         remaining-balance: remaining-collateral-balance,
         updated-collaterals: updated-collaterals-list
       }))
+      (try! (assert-liquidation-deltas collateral collateral-token before-market-balance before-collateral-balance repay-amount collateral-to-give))
       (try! (contract-call? .staking-v1 increase-lp-staked-balance effective-staked-lp-tokens))
       ;; slippage check
       (asserts! (>= collateral-to-give min-collateral-expected) ERR-SLIPPAGE)

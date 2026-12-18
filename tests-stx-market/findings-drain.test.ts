@@ -10,7 +10,6 @@ import {
   lpParams,
   setCaps,
   stxBalance,
-  tryWithdraw,
   wallet1,
   wallet4,
 } from "./helpers.ts";
@@ -42,11 +41,12 @@ describe("STX market token findings", () => {
     baseSetup();
   });
 
-  it("F1: a hostile registered collateral drains state-v1's native STX through transfer-to's as-contract", () => {
+  it("F1: the guard rejects a hostile registered collateral draining state-v1's native STX through transfer-to's as-contract", () => {
     const attacker = wallet1;
     const lp = wallet4;
     deposit(1_000_000n * 1_000_000n, lp); // 1,000,000 STX of market liquidity
     const poolBefore = stxBalance(STATE);
+    const totalAssetsBefore = lpParams().totalAssets;
     expect(poolBefore, "state-v1 holds the LP liquidity in native STX").toBeGreaterThan(
       1_000_000n * 1_000_000n
     );
@@ -85,8 +85,9 @@ describe("STX market token findings", () => {
     );
     expect(posted.result, "add-collateral succeeds on the hostile token").toBeOk(Cl.bool(true));
 
-    // Removing it routes through state-v1.transfer-to under as-contract; the hostile transfer drains
-    // every native STX the state contract holds (the whole market pool), not just the collateral.
+    // Removing it routes through state-v1.transfer-to under as-contract; the hostile transfer would
+    // drain every native STX the state contract holds (the whole market pool), not just the
+    // collateral. The balance-delta guard rejects and rolls back the transaction.
     const attackerBefore = stxBalance(attacker);
     const removed = simnet.callPublicFn(
       "borrower-v1",
@@ -99,20 +100,12 @@ describe("STX market token findings", () => {
       ],
       attacker
     );
-    expect(removed.result, "remove-collateral succeeds").toBeOk(Cl.bool(true));
+    expect(removed.result, "the balance-delta guard rejects the drain").toBeErr(Cl.uint(20012));
 
-    expect(
-      stxBalance(attacker) - attackerBefore,
-      "the attacker received the entire state-v1 STX pool"
-    ).toBe(poolBefore);
-    expect(stxBalance(STATE), "state-v1 is emptied of market liquidity").toBe(0n);
-    expect(freeLiquidity(), "free-liquidity reads zero after the drain").toBe(0n);
-    // The LP's claim is still on the books while the cash backing it is gone.
-    expect(lpParams().totalAssets, "LP claims remain recorded").toBeGreaterThan(0n);
-    expect(
-      tryWithdraw(1_000n, lp).result.type,
-      "LP withdrawal now fails for want of liquidity"
-    ).not.toBe(ClarityType.ResponseOk);
+    expect(stxBalance(attacker) - attackerBefore, "attacker STX gain is zero").toBe(0n);
+    expect(stxBalance(STATE), "state-v1 STX balance is unchanged").toBe(poolBefore);
+    expect(freeLiquidity(), "free-liquidity is unchanged").toBe(poolBefore);
+    expect(lpParams().totalAssets, "LP claims remain backed by the pool").toBe(totalAssetsBefore);
   });
 
   it("F2: a bare native STX transfer inflates free-liquidity and the LP withdrawal-cap ceiling", () => {
