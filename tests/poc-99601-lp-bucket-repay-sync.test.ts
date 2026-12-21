@@ -31,6 +31,7 @@ const deployer = accounts.get("deployer")!;
 const attacker = accounts.get("wallet_2")!; // both LP and borrower
 const depositor = accounts.get("wallet_1")!; // LP and liquidator
 const borrower = accounts.get("wallet_2")!;
+const governor = accounts.get("wallet_5")!;
 
 const SCALING = 100_000_000n;
 // Live USDCx values.
@@ -76,6 +77,20 @@ const setWindows = () => {
   setCap("set-refill-time-window", REFILL_WINDOW);
   setCap("set-decay-time-window", DECAY_WINDOW);
 };
+// withdraw now accrues before the cap check; zero rates keep this cap fixture's
+// stored and post-accrual total-assets equal.
+const zeroIr = () => {
+  ok(simnet.callPublicFn("state-v1", "update-governance", [Cl.principal(governor)], deployer));
+  ok(
+    simnet.callPublicFn(
+      "linear-kinked-ir-v1",
+      "update-ir-params",
+      [Cl.uint(0), Cl.uint(0), Cl.uint(700_000_000_000), Cl.uint(0)],
+      governor
+    )
+  );
+  ok(simnet.callPublicFn("state-v1", "update-governance", [Cl.principal(deployer)], governor));
+};
 const findPrint = (res: any, action: string) =>
   res.events
     .map((e: any) => e.data?.value?.value)
@@ -90,6 +105,7 @@ const setupAttacker = async (lpCapFactor: bigint, debtCapFactor: bigint) => {
   set_allowed_contracts(deployer);
   set_asset_cap(deployer, 2n ** 128n - 1n);
   initialize_ir(deployer);
+  zeroIr();
   initialize_staking_reward(deployer);
   initialize_lp(deployer);
   await set_initial_price("mock-usdc", 1n, deployer);
@@ -143,6 +159,7 @@ const setupLiquidation = async () => {
   set_allowed_contracts(deployer);
   set_asset_cap(deployer, 2n ** 128n - 1n);
   initialize_ir(deployer);
+  zeroIr();
   initialize_staking_reward(deployer);
   initialize_lp(deployer);
   await set_initial_price("mock-usdc", 1n, deployer);
