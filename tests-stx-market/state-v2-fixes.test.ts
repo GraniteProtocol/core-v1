@@ -261,63 +261,6 @@ describe("state-v2 socialization accounting: borrowable-balance tracks free cash
   });
 });
 
-describe("state-v2 socialization inside a flash-loan liquidity gap", () => {
-  beforeEach(() => {
-    baseSetup();
-  });
-
-
-  it("credits the reserve used so borrowable matches free cash minus reserve after the loan", () => {
-    deposit(100_000_000n, wallet4);
-    allowFlashCallback("liquidate-in-callback");
-    const reserve = simnet.callPublicFn(
-      "state-v1",
-      "deposit-to-reserve",
-      [Cl.uint(50_000_000n)],
-      deployer
-    );
-    expect(reserve.result, "reserve funded").toBeOk(Cl.bool(true));
-    zeroIr();
-
-    mintSbtc(ONE_BTC, wallet1);
-    addCollateral(SBTC, ONE_BTC, wallet1);
-    borrow(30_000_000n, wallet1);
-    setPrice(SBTC, 1n);
-    advance(5);
-
-    const callback = `(impl-trait .trait-flash-loan-v1.flash-loan)
-(define-public (on-granite-flash-loan (amount uint) (fee uint) (data (optional (buff 20480))))
-  (match data
-    d (contract-call? .liquidator-v1 liquidate-collateral (unwrap-panic (as-max-len? d u8192)) .mock-btc tx-sender u1 u0)
-    (err u1)))`;
-    const dep = simnet.deployContract(
-      "liquidate-in-callback",
-      callback,
-      { clarityVersion: ClarityVersion.Clarity3 },
-      deployer
-    );
-    expect(dep.result, "callback deploys").not.toBe(ClarityType.ResponseErr);
-
-    const res = simnet.callPublicFn(
-      "flash-loan-v1",
-      "flash-loan",
-      [
-        Cl.uint(110_000_000n),
-        Cl.contractPrincipal(deployer, "liquidate-in-callback"),
-        Cl.some(Cl.buffer(build_price_update())),
-      ],
-      wallet1
-    );
-    expect(res.result, "flash loan with the bad-debt liquidation succeeds").toBeOk(Cl.bool(true));
-    expect(reserveBalance(), "reserve consumed 30m by the socialized debt").toBe(20_000_000n);
-    expect(freeLiquidity(), "loan repaid in full").toBe(120_001_000n);
-    expect(borrowableBalance(), "borrowable equals free cash minus reserve").toBe(
-      freeLiquidity() - reserveBalance()
-    );
-    expect(borrowableBalance()).toBe(100_001_000n);
-  });
-});
-
 describe("state-v2 market-token-as-collateral guard", () => {
   beforeEach(() => {
     baseSetup();
@@ -627,5 +570,102 @@ describe("state-v2 collateral decimals bound", () => {
       deployer
     ).result as any;
     expect(updated.value.value.decimals.value, "decimals updated to 18").toBe(18n);
+  });
+});
+
+describe("state-v2 liquidator to-fixed decimals multiplier", () => {
+  beforeEach(() => {
+    baseSetup();
+  });
+
+  it("bases the to-fixed overflow guard on the collateral decimals vs the STX market token decimals", () => {
+    const oneE30 = 1_000_000_000_000_000_000_000_000_000_000n;
+    const liquidateArgs = (decimals: bigint) => [
+      Cl.uint(oneE30),
+      Cl.uint(0),
+      Cl.uint(oneE30),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(100_000_000),
+      Cl.uint(oneE30),
+      Cl.uint(decimals),
+    ];
+
+    for (const decimals of [18n, 15n]) {
+      const res = simnet.callReadOnlyFn(
+        "liquidator-v1",
+        "liquidate",
+        liquidateArgs(decimals),
+        deployer
+      );
+      expect(res.result, `decimals ${decimals} overflows after scaling, so u30013`).toBeErr(
+        Cl.uint(30013)
+      );
+    }
+
+    const ok = simnet.callReadOnlyFn(
+      "liquidator-v1",
+      "liquidate",
+      liquidateArgs(14n),
+      deployer
+    );
+    expect(ok.result.type, "decimals 14 scales by 1e8 and fits").toBe(ClarityType.ResponseOk);
+  });
+});
+
+describe("state-v2 socialization inside a flash-loan liquidity gap", () => {
+  beforeEach(() => {
+    baseSetup();
+  });
+
+  it("credits the reserve used so borrowable matches free cash minus reserve after the loan", () => {
+    deposit(100_000_000n, wallet4);
+    allowFlashCallback("liquidate-in-callback");
+    const reserve = simnet.callPublicFn(
+      "state-v1",
+      "deposit-to-reserve",
+      [Cl.uint(50_000_000n)],
+      deployer
+    );
+    expect(reserve.result, "reserve funded").toBeOk(Cl.bool(true));
+    zeroIr();
+
+    mintSbtc(ONE_BTC, wallet1);
+    addCollateral(SBTC, ONE_BTC, wallet1);
+    borrow(30_000_000n, wallet1);
+    setPrice(SBTC, 1n);
+    advance(5);
+
+    const callback = `(impl-trait .trait-flash-loan-v1.flash-loan)
+(define-public (on-granite-flash-loan (amount uint) (fee uint) (data (optional (buff 20480))))
+  (match data
+    d (contract-call? .liquidator-v1 liquidate-collateral (unwrap-panic (as-max-len? d u8192)) .mock-btc tx-sender u1 u0)
+    (err u1)))`;
+    const dep = simnet.deployContract(
+      "liquidate-in-callback",
+      callback,
+      { clarityVersion: ClarityVersion.Clarity3 },
+      deployer
+    );
+    expect(dep.result, "callback deploys").not.toBe(ClarityType.ResponseErr);
+
+    const res = simnet.callPublicFn(
+      "flash-loan-v1",
+      "flash-loan",
+      [
+        Cl.uint(110_000_000n),
+        Cl.contractPrincipal(deployer, "liquidate-in-callback"),
+        Cl.some(Cl.buffer(build_price_update())),
+      ],
+      wallet1
+    );
+    expect(res.result, "flash loan with the bad-debt liquidation succeeds").toBeOk(Cl.bool(true));
+    expect(reserveBalance(), "reserve consumed 30m by the socialized debt").toBe(20_000_000n);
+    expect(freeLiquidity(), "loan repaid in full").toBe(120_001_000n);
+    expect(borrowableBalance(), "borrowable equals free cash minus reserve").toBe(
+      freeLiquidity() - reserveBalance()
+    );
+    expect(borrowableBalance()).toBe(100_001_000n);
   });
 });

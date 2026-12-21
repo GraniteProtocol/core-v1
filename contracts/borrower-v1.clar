@@ -93,7 +93,7 @@
         (current-debt (get current-debt repay-info))
         (debt-check (asserts! (> current-debt u0) ERR-NO-DEBT))
         (effective-borrowed-amount (if (< current-debt borrowed-amount) current-debt borrowed-amount))
-        (interest-portion (contract-call? .math-v1 calculate-interest-portions current-debt effective-borrowed-amount repay-amount))
+        (interest-portion (try! (contract-call? .math-v1 calculate-interest-portions current-debt effective-borrowed-amount repay-amount)))
         (principal-part (get principal-part interest-portion))
         (interest-part (get interest-part interest-portion))
         (open-interest-without-principal (contract-call? .math-v1 safe-sub open-interest total-borrowed-amount))
