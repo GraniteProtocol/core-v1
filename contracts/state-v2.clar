@@ -856,14 +856,11 @@
     )
 ))
 
-(define-private (reduce-total-assets-and-borrowable-balance (amount uint))
+;; A socialization write-down moves no cash, so it lowers total-assets only and
+;; leaves borrowable-balance equal to free-liquidity - reserve-balance.
+(define-private (reduce-total-assets (amount uint))
   (let ((current-total-assets (var-get total-assets)))
-    (if (> (var-get borrowable-balance) amount) 
-      (var-set borrowable-balance (- (var-get borrowable-balance) amount))
-      (var-set borrowable-balance u0)
-    )
-
-    (if (>= current-total-assets amount) 
+    (if (>= current-total-assets amount)
       (begin (var-set total-assets (- current-total-assets amount))  {remaining-debt: u0})
       (begin (var-set total-assets u0)  {remaining-debt: (- amount current-total-assets)})
     )
@@ -871,17 +868,17 @@
 )
 
 (define-private (slash-staked-lp-tokens (tokens-to-slash uint) (staked-lp-tokens uint) (staking-contract principal))
-  (if (or (is-eq tokens-to-slash u0) (is-eq staked-lp-tokens u0)) 
+  (if (or (is-eq tokens-to-slash u0) (is-eq staked-lp-tokens u0))
     (ok {tokens-slashed: u0, remaining: tokens-to-slash})
     (if (>= staked-lp-tokens tokens-to-slash)
       (let ((assets-slashed (convert-to-assets tokens-to-slash)))
         (try! (ft-burn? lp-token tokens-to-slash staking-contract))
-        (reduce-total-assets-and-borrowable-balance assets-slashed)
+        (reduce-total-assets assets-slashed)
         (ok {tokens-slashed: tokens-to-slash, remaining: u0})
       )
       (let ((assets-slashed (convert-to-assets staked-lp-tokens)))
         (try! (ft-burn? lp-token staked-lp-tokens staking-contract))
-        (reduce-total-assets-and-borrowable-balance assets-slashed)
+        (reduce-total-assets assets-slashed)
         (var-set staking-enabled false)
         (print {
           action: "staking-wipeout",
@@ -897,10 +894,19 @@
   (let (
       (current-reserve-balance (var-get reserve-balance))
       (amount (convert-to-assets lp-tokens-to-socialize))
+      (reserve-used (if (>= current-reserve-balance amount) amount current-reserve-balance))
     )
     (if (>= current-reserve-balance amount)
-      (begin (var-set reserve-balance (- current-reserve-balance amount)) {remaining-debt: u0})
-      (begin (var-set reserve-balance u0) {remaining-debt: (- amount current-reserve-balance)})
+      (var-set reserve-balance (- current-reserve-balance amount))
+      (var-set reserve-balance u0)
+    )
+    ;; The consumed reserve claim is released, so credit borrowable by the reserve used.
+    ;; A concurrent flash loan only lowers the transient token balance and must not leave
+    ;; borrowable permanently understated once the loan is repaid.
+    (var-set borrowable-balance (+ (var-get borrowable-balance) reserve-used))
+    (if (>= current-reserve-balance amount)
+      {remaining-debt: u0}
+      {remaining-debt: (- amount current-reserve-balance)}
     )
   )
 )
@@ -932,7 +938,7 @@
         (reserved-socilaized-info (socialize-debt-from-reserve (get remaining slashed-info)))
         (remaining-debt (get remaining-debt reserved-socilaized-info))
       )
-      (reduce-total-assets-and-borrowable-balance remaining-debt)
+      (reduce-total-assets remaining-debt)
       (ok (get tokens-slashed slashed-info))
     )
   )

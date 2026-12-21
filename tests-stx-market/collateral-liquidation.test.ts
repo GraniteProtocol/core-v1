@@ -1007,7 +1007,7 @@ describe("STX market: liquidation of sBTC collateral", () => {
     expect(lpParams().totalAssets, "LP total-assets written down by the uncovered loss").toBe(
       956_727_273_728n
     );
-    expect(borrowableBalance()).toBe(909_454_546_456n);
+    expect(borrowableBalance()).toBe(STATE_V2 ? 956_727_273_728n : 909_454_546_456n);
     expect(lpParams().totalAssets, "no negative balances").toBeGreaterThan(0n);
     expect(borrowableBalance()).toBeGreaterThan(0n);
 
@@ -1058,7 +1058,7 @@ describe("STX market: liquidation of sBTC collateral", () => {
     expect(positionOf(wallet1)["borrowed-amount"].value).toBe(0n);
     expect(reserveBalance()).toBe(0n);
     expect(lpParams().totalAssets).toBe(956_727_273_728n);
-    expect(borrowableBalance()).toBe(909_454_546_456n);
+    expect(borrowableBalance()).toBe(STATE_V2 ? 956_727_273_728n : 909_454_546_456n);
     expect(lpParams().totalAssets).toBeGreaterThan(0n);
     expect(borrowableBalance()).toBeGreaterThan(0n);
 
