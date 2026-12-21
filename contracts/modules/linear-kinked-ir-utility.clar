@@ -15,6 +15,7 @@
 (define-constant MAX-UTILIZATION u10000000000000)
 (define-constant MAX-TAYLOR-INPUT u2000000000000)
 (define-constant MAX-U128 u340282366920938463463374607431768211455)
+(define-constant UTILIZATION-DIGITS (list true true true true true true true true true true true true))
 (define-constant MAX-IR-PARAM u100000000000000)
 (define-constant ERR-INTEREST-OVERFLOW (err u70007))
 (define-constant ERR-INVALID-PERCENTAGE (err u70008))
@@ -87,14 +88,58 @@
   )
 )
 
-;; PRIVATE HELPER FUNCTIONS 
+;; PRIVATE HELPER FUNCTIONS
+(define-private (double-mod (x uint) (den uint))
+  (let ((room (- den x)))
+    (if (>= x room)
+      { carry: true, rem: (- x room) }
+      { carry: false, rem: (+ x x) }
+    )
+  )
+)
+
+(define-private (utilization-digit (ignore bool) (state {rem: uint, acc: uint, den: uint}))
+  (let (
+      (rem (get rem state))
+      (acc (get acc state))
+      (den (get den state))
+      (d2 (double-mod rem den))
+      (r2 (get rem d2))
+      (d4 (double-mod r2 den))
+      (r4 (get rem d4))
+      (d8 (double-mod r4 den))
+      (r8 (get rem d8))
+      (c2 (if (get carry d2) u1 u0))
+      (c4 (if (get carry d4) u1 u0))
+      (c8 (if (get carry d8) u1 u0))
+      (add-carry (if (>= r8 (- den r2)) u1 u0))
+      (digit (+ (+ (* u5 c2) (* u2 c4)) (+ c8 add-carry)))
+      (new-rem (if (is-eq add-carry u1) (- r8 (- den r2)) (+ r8 r2)))
+    )
+    {
+      rem: new-rem,
+      acc: (+ (* acc u10) digit),
+      den: den,
+    }
+  )
+)
+
 ;; total-assets and open-interest are fixed to u8 precision
 (define-private (utilization-calc (total-assets uint) (open-interest uint))
   (if (> total-assets u0)
-    (if (> open-interest (/ MAX-U128 one-12))
-      MAX-UTILIZATION
+    (if (<= open-interest (/ MAX-U128 one-12))
       (let ((u (/ (* open-interest one-12) total-assets)))
         (if (<= u MAX-UTILIZATION) u MAX-UTILIZATION))
+      (if (>= (/ open-interest u10) total-assets)
+        MAX-UTILIZATION
+        (let (
+            (whole (/ open-interest total-assets))
+            (rem (mod open-interest total-assets))
+            (frac (get acc (fold utilization-digit UTILIZATION-DIGITS { rem: rem, acc: u0, den: total-assets })))
+          )
+          (+ (* whole one-12) frac)
+        )
+      )
     )
     u0)
 )

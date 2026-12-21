@@ -928,3 +928,161 @@ describe("linear kinked interest rate window tests", () => {
     );
   });
 });
+
+describe("linear kinked interest rate utilization exactness tests", () => {
+  const maxU128 = 340282366920938463463374607431768211455n;
+  const one12 = 1000000000000n;
+  const maxUtilization = 10000000000000n;
+  const threshold = maxU128 / one12;
+
+  beforeEach(() => {
+    simnet.callPublicFn(
+      "linear-kinked-ir-v1",
+      "update-ir-params",
+      [
+        Cl.uint(750000000000), // 0.75
+        Cl.uint(1500000000000), // 1.5
+        Cl.uint(700000000000), // 0.7
+        Cl.uint(5000000000), // 0.5%
+      ],
+      deployer
+    );
+  });
+
+  const utilization = (total: bigint, open: bigint) =>
+    simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "utilization-calc",
+      [Cl.uint(total), Cl.uint(open)],
+      address1
+    ).result;
+
+  it("computes utilization exactly when open interest exceeds MAX_U128 / one-12", () => {
+    expect(
+      utilization(10n ** 27n, 4n * 10n ** 26n),
+      "(1e27, 4e26) is 40%"
+    ).toStrictEqual(Cl.uint(400000000000n));
+    expect(
+      utilization(10n ** 30n, 4n * 10n ** 26n),
+      "(1e30, 4e26) is 0 with 12-digit precision truncated from 4e-4"
+    ).toStrictEqual(Cl.uint(400000000n));
+    expect(
+      utilization(10n ** 30n, 10n * 10n ** 30n),
+      "(1e30, 1e31) caps at MAX-UTILIZATION"
+    ).toStrictEqual(Cl.uint(10000000000000n));
+    expect(
+      utilization(10n ** 30n, 10n * 10n ** 30n - 1n),
+      "just below the cap is MAX-UTILIZATION - 1"
+    ).toStrictEqual(Cl.uint(9999999999999n));
+    expect(
+      utilization(maxU128, maxU128),
+      "equal max values are 100%"
+    ).toStrictEqual(Cl.uint(1000000000000n));
+    expect(
+      utilization(maxU128, maxU128 - 1n),
+      "one below max is 100% - 1 unit at 12-fixed"
+    ).toStrictEqual(Cl.uint(999999999999n));
+    expect(utilization(maxU128, threshold), "threshold value on fast path").toStrictEqual(
+      Cl.uint(0n)
+    );
+    expect(utilization(maxU128, threshold + 1n), "threshold + 1 on long-division path").toStrictEqual(
+      Cl.uint(1n)
+    );
+  });
+
+  it("matches floor(open * 10^12 / total) capped at 10^13 across a seeded spread", () => {
+    let state = 0x12345678 >>> 0;
+    const next32 = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return (t ^ (t >>> 14)) >>> 0;
+    };
+    const rand128 = () =>
+      (BigInt(next32()) << 96n) |
+      (BigInt(next32()) << 64n) |
+      (BigInt(next32()) << 32n) |
+      BigInt(next32());
+
+    const cases: Array<[bigint, bigint]> = [];
+    for (let i = 0; i < 10; i++) {
+      const total = (rand128() % maxU128) + 1n;
+      const open = rand128() % (threshold + 1n);
+      cases.push([total, open]);
+    }
+    for (let i = 0; i < 10; i++) {
+      const total = (rand128() % (maxU128 / 10n - threshold / 10n)) + threshold / 10n + 1n;
+      const upper = 10n * total - 1n;
+      const open = threshold + 1n + (rand128() % (upper - threshold));
+      cases.push([total, open]);
+    }
+    for (let i = 0; i < 10; i++) {
+      const total = (rand128() % (maxU128 / 10n)) + 1n;
+      const low = 10n * total;
+      const open = low + (rand128() % (maxU128 - low + 1n));
+      cases.push([total, open]);
+    }
+
+    expect(cases.length, "spread size").toBe(30);
+    for (const [total, open] of cases) {
+      const raw = (open * one12) / total;
+      const expected = raw > maxUtilization ? maxUtilization : raw;
+      const actual = utilization(total, open);
+      expect(actual, `total=${total} open=${open}`).toStrictEqual(Cl.uint(expected));
+    }
+  });
+
+  it("get-ir agrees at equal utilization below and above the overflow threshold", () => {
+    const rateFor = (total: bigint, open: bigint) =>
+      simnet.callReadOnlyFn(
+        "linear-kinked-ir-v1",
+        "get-ir",
+        [Cl.uint(total), Cl.uint(open)],
+        address1
+      ).result;
+
+    const big40 = rateFor(10n ** 27n, 4n * 10n ** 26n);
+    const small40 = rateFor(10n ** 18n, 4n * 10n ** 17n);
+    expect(big40, "40% utilization matches across the threshold").toStrictEqual(small40);
+    expect(big40).toBeOk(Cl.uint(305000000000n));
+
+    const bigTiny = rateFor(10n ** 30n, 4n * 10n ** 26n);
+    const smallTiny = rateFor(10n ** 18n, 4n * 10n ** 14n);
+    expect(bigTiny, "0.04% utilization matches across the threshold").toStrictEqual(smallTiny);
+    expect(bigTiny).toBeOk(Cl.uint(5300000000n));
+  });
+
+  it("utility accrue-interest computes the same rate at equal utilization for huge totals", () => {
+    const accrue = (total: bigint, open: bigint) => {
+      const res = simnet.callReadOnlyFn(
+        "linear-linked-ir-utility",
+        "accrue-interest",
+        [
+          Cl.uint(0),
+          Cl.uint(open),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(total),
+          Cl.uint(31536000),
+          Cl.uint(750000000000),
+          Cl.uint(1500000000000),
+          Cl.uint(700000000000),
+          Cl.uint(5000000000),
+        ],
+        address1
+      ).result as any;
+      expect(res.type, "accrual succeeds").toBe("ok");
+      return (res.value.value["lp-open-interest"].value as bigint) - open;
+    };
+
+    const smallDelta = accrue(10n ** 18n, 4n * 10n ** 17n);
+    const bigDelta = accrue(10n ** 27n, 4n * 10n ** 26n);
+
+    expect(smallDelta, "small accrual grows").toBeGreaterThan(0n);
+    expect(bigDelta).toBeGreaterThanOrEqual(smallDelta * 1_000_000_000n);
+    expect(bigDelta).toBeLessThanOrEqual(smallDelta * 1_000_000_000n + 999_999_999n);
+  });
+});
