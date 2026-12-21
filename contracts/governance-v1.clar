@@ -815,8 +815,8 @@
         }
       }) ERR-FAILED-TO-GENERATE-PROPOSAL-ID)))
     )
-    (asserts! (not (is-eq collateral .mock-usdc)) ERR-INVALID-COLLATERAL)
     (try! (create-proposal proposal-id action expires-in))
+    (asserts! (not (is-eq collateral .mock-usdc)) ERR-INVALID-COLLATERAL)
     (map-set collateral-settings-proposal-data proposal-id {
       collateral: collateral,
       max-ltv: max-ltv,
