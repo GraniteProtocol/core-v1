@@ -416,13 +416,16 @@
 
 (define-private (can-borrow-without-reserve (withdraw-amount uint))
   (let (
-      (remaining-balance-post-withdraw (- (free-liquidity) withdraw-amount))
+      (free (free-liquidity))
       (reserve-balance-amount (var-get reserve-balance))
     )
     ;; draw down from reserve balance
-    (if (< remaining-balance-post-withdraw reserve-balance-amount) 
+    (if (< free withdraw-amount)
       ERR-INSUFFICIENT-FREE-LIQUIDITY
-      SUCCESS
+      (if (< (- free withdraw-amount) reserve-balance-amount)
+        ERR-INSUFFICIENT-FREE-LIQUIDITY
+        SUCCESS
+      )
     )
 ))
 

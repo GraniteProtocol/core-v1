@@ -502,3 +502,62 @@ describe("state-v2 total-assets guard on LP withdraw", () => {
     );
   });
 });
+
+describe("state-v2 borrow during a flash-loan liquidity gap", () => {
+  beforeEach(() => {
+    baseSetup();
+  });
+
+  it("returns u103 instead of ArithmeticUnderflow when cash is loaned out and a borrow exceeds it", () => {
+    deposit(100_000_000n, wallet4);
+    allowFlashCallback("borrow-in-callback");
+    const reserve = simnet.callPublicFn(
+      "state-v1",
+      "deposit-to-reserve",
+      [Cl.uint(50_000_000n)],
+      deployer
+    );
+    expect(reserve.result, "reserve funded").toBeOk(Cl.bool(true));
+    zeroIr();
+
+    mintSbtc(ONE_BTC, wallet1);
+    addCollateral(SBTC, ONE_BTC, wallet1);
+    borrow(30_000_000n, wallet1);
+    expect(freeLiquidity(), "cash before the loan").toBe(120_001_000n);
+    expect(borrowableBalance(), "borrowable before the loan").toBe(70_001_000n);
+
+    const callback = `(impl-trait .trait-flash-loan-v1.flash-loan)
+(define-public (on-granite-flash-loan (amount uint) (fee uint) (data (optional (buff 20480))))
+  (match data
+    d (contract-call? .borrower-v1 borrow (unwrap-panic (as-max-len? d u8192)) u1001 (some tx-sender))
+    (err u1)))`;
+    const dep = simnet.deployContract(
+      "borrow-in-callback",
+      callback,
+      { clarityVersion: ClarityVersion.Clarity3 },
+      deployer
+    );
+    expect(dep.result, "callback deploys").not.toBe(ClarityType.ResponseErr);
+
+    const res = simnet.callPublicFn(
+      "flash-loan-v1",
+      "flash-loan",
+      [
+        Cl.uint(120_000_000n),
+        Cl.contractPrincipal(deployer, "borrow-in-callback"),
+        Cl.some(Cl.buffer(build_price_update())),
+      ],
+      wallet1
+    );
+    expect(
+      res.result,
+      "borrow over the loaned-out cash returns u103, not a runtime abort"
+    ).toBeErr(Cl.uint(103));
+    expect(freeLiquidity(), "flash loan rolled back").toBe(120_001_000n);
+    expect(reserveBalance(), "reserve unchanged").toBe(50_000_000n);
+    expect(borrowableBalance(), "borrowable unchanged").toBe(70_001_000n);
+    expect(positionOf(wallet1)["borrowed-amount"].value, "wallet1 debt unchanged").toBe(
+      30_000_000n
+    );
+  });
+});
