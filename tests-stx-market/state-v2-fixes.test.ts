@@ -19,13 +19,16 @@ import {
   freeLiquidity,
   initStaking,
   liquidate,
+  lpParams,
   mintSbtc,
   positionOf,
+  repay,
   reserveBalance,
   stake,
   setCollateralSettings,
   tryAddCollateral,
   tryLiquidate,
+  tryWithdraw,
   userCollateralOf,
   wallet1,
   wallet4,
@@ -344,5 +347,158 @@ describe("state-v2 market-token-as-collateral guard", () => {
 
     // A non-market collateral still updates normally.
     setCollateralSettings(SBTC, 60_000_000, 70_000_000, 10_000_000, 8);
+  });
+});
+
+describe("state-v2 LP withdraw liquidity guard", () => {
+  beforeEach(() => {
+    baseSetup();
+  });
+
+  it("rejects an LP withdraw that would dip into the reserve and keeps the borrowable invariant", () => {
+    deposit(100_000_000n, wallet4); // initialize already seeded 1,000 dead shares to NULL
+    const reserve = simnet.callPublicFn(
+      "state-v1",
+      "deposit-to-reserve",
+      [Cl.uint(50_000_000n)],
+      deployer
+    );
+    expect(reserve.result, "reserve funded").toBeOk(Cl.bool(true));
+    zeroIr();
+
+    mintSbtc(ONE_BTC, wallet1);
+    addCollateral(SBTC, ONE_BTC, wallet1);
+    borrow(30_000_000n, wallet1);
+
+    expect(freeLiquidity(), "cash before the withdraw").toBe(120_001_000n);
+    expect(reserveBalance(), "reserve before the withdraw").toBe(50_000_000n);
+    expect(borrowableBalance(), "borrowable before the withdraw").toBe(70_001_000n);
+    expect(borrowableBalance(), "invariant holds before the withdraw").toBe(
+      freeLiquidity() - reserveBalance()
+    );
+
+    const over = tryWithdraw(100_000_000n, wallet4);
+    expect(over.result, "reserve-dipping withdraw is rejected (u103)").toBeErr(Cl.uint(103));
+
+    expect(freeLiquidity(), "cash unchanged after the rejected withdraw").toBe(120_001_000n);
+    expect(reserveBalance(), "reserve unchanged after the rejected withdraw").toBe(50_000_000n);
+    expect(borrowableBalance(), "borrowable unchanged after the rejected withdraw").toBe(
+      70_001_000n
+    );
+    expect(borrowableBalance(), "invariant holds after the rejected withdraw").toBe(
+      freeLiquidity() - reserveBalance()
+    );
+
+    const overByOne = tryWithdraw(70_001_001n, wallet4);
+    expect(
+      overByOne.result,
+      "withdraw one unit above available liquidity is rejected (u103)"
+    ).toBeErr(Cl.uint(103));
+    expect(freeLiquidity(), "cash unchanged after the boundary rejection").toBe(120_001_000n);
+    expect(reserveBalance(), "reserve unchanged after the boundary rejection").toBe(50_000_000n);
+    expect(borrowableBalance(), "borrowable unchanged after the boundary rejection").toBe(
+      70_001_000n
+    );
+    expect(lpParams().totalShares, "shares unchanged after the boundary rejection").toBe(
+      100_001_000n
+    );
+
+    const overRedeem = simnet.callPublicFn(
+      "liquidity-provider-v1",
+      "redeem",
+      [Cl.uint(100_000_000n), Cl.principal(wallet4)],
+      wallet4
+    );
+    expect(overRedeem.result, "reserve-dipping redeem is rejected (u103)").toBeErr(Cl.uint(103));
+    expect(freeLiquidity(), "cash unchanged after the rejected redeem").toBe(120_001_000n);
+    expect(reserveBalance(), "reserve unchanged after the rejected redeem").toBe(50_000_000n);
+    expect(borrowableBalance(), "borrowable unchanged after the rejected redeem").toBe(
+      70_001_000n
+    );
+    expect(lpParams().totalShares, "shares unchanged after the rejected redeem").toBe(
+      100_001_000n
+    );
+
+    const ok = tryWithdraw(70_001_000n, wallet4);
+    expect(ok.result, "withdraw at available liquidity succeeds").toBeOk(Cl.bool(true));
+    expect(freeLiquidity(), "cash after the legal withdraw").toBe(50_000_000n);
+    expect(reserveBalance(), "reserve after the legal withdraw").toBe(50_000_000n);
+    expect(borrowableBalance(), "borrowable after the legal withdraw").toBe(0n);
+    expect(borrowableBalance(), "invariant holds after the legal withdraw").toBe(
+      freeLiquidity() - reserveBalance()
+    );
+
+    repay(30_000_000n, wallet1);
+    expect(freeLiquidity(), "cash after repay").toBe(80_000_000n);
+    expect(borrowableBalance(), "principal repay credited borrowable").toBe(30_000_000n);
+    expect(borrowableBalance(), "invariant holds after repay").toBe(
+      freeLiquidity() - reserveBalance()
+    );
+
+    const reserveOut = simnet.callPublicFn(
+      "state-v1",
+      "withdraw-from-reserve",
+      [Cl.uint(50_000_000n)],
+      wallet8
+    );
+    expect(reserveOut.result, "reserve withdrawn").toBeOk(Cl.bool(true));
+    expect(freeLiquidity(), "cash after the reserve withdrawal").toBe(30_000_000n);
+    expect(reserveBalance(), "reserve emptied").toBe(0n);
+    expect(borrowableBalance(), "borrowable equals remaining cash").toBe(30_000_000n);
+    expect(borrowableBalance(), "invariant holds after the reserve withdrawal").toBe(
+      freeLiquidity() - reserveBalance()
+    );
+
+    borrow(1_001n, wallet1);
+    expect(freeLiquidity(), "cash after the final borrow").toBe(29_998_999n);
+    expect(borrowableBalance(), "invariant holds after the final borrow").toBe(
+      freeLiquidity() - reserveBalance()
+    );
+  });
+});
+
+describe("state-v2 total-assets guard on LP withdraw", () => {
+  beforeEach(() => {
+    baseSetup();
+  });
+
+  it("rejects withdraw(1) with u105 when total-assets is zero after socialization and keeps shares", () => {
+    deposit(100_000_000n, wallet4);
+    zeroIr();
+
+    mintSbtc(ONE_BTC, wallet1);
+    addCollateral(SBTC, ONE_BTC, wallet1);
+    borrow(100_001_000n, wallet1);
+
+    setPrice(SBTC, 1n);
+    advance(5);
+    liquidate(SBTC, wallet1, 1n, 0n, wallet5);
+
+    const lp = lpParams();
+    expect(lp.totalAssets, "total assets wiped").toBe(0n);
+    expect(lp.totalShares, "shares survive").toBe(100_001_000n);
+
+    const w = tryWithdraw(1n, wallet4);
+    expect(w.result, "withdraw beyond total assets is rejected (u105)").toBeErr(Cl.uint(105));
+
+    expect(lpParams().totalAssets, "total assets unchanged after the rejected withdraw").toBe(0n);
+    expect(lpParams().totalShares, "shares unchanged after the rejected withdraw").toBe(
+      100_001_000n
+    );
+    expect(freeLiquidity(), "cash unchanged after the rejected withdraw").toBe(0n);
+    expect(reserveBalance(), "reserve unchanged after the rejected withdraw").toBe(0n);
+    expect(borrowableBalance(), "borrowable unchanged after the rejected withdraw").toBe(0n);
+
+    const r = simnet.callPublicFn(
+      "liquidity-provider-v1",
+      "redeem",
+      [Cl.uint(1n), Cl.principal(wallet4)],
+      wallet4
+    );
+    expect(r.result, "redeem(1) still fails on the null transfer u101").toBeErr(Cl.uint(101));
+    expect(lpParams().totalAssets, "total assets unchanged after the rejected redeem").toBe(0n);
+    expect(lpParams().totalShares, "shares unchanged after the rejected redeem").toBe(
+      100_001_000n
+    );
   });
 });

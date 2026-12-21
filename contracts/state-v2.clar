@@ -139,9 +139,10 @@
   (begin
     (asserts! (var-get withdraw-asset-enabled) ERR-PAUSED)
     (try! (is-allowed-contract contract-caller))
+    (asserts! (>= (var-get total-assets) assets) ERR-INSUFFICIENT-BALANCE)
     (try! (ft-burn? lp-token shares user))
     (var-set total-assets (- (var-get total-assets) assets))
-    (asserts! (>= (free-liquidity) assets) ERR-INSUFFICIENT-FREE-LIQUIDITY)
+    (asserts! (>= (free-liquidity) (+ assets (var-get reserve-balance))) ERR-INSUFFICIENT-FREE-LIQUIDITY)
     (if (> (var-get borrowable-balance) assets) 
       (var-set borrowable-balance (- (var-get borrowable-balance) assets))
       (var-set borrowable-balance u0))
