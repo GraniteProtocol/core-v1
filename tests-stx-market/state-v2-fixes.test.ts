@@ -5,6 +5,7 @@ import { Cl, ClarityType, ClarityVersion } from "@stacks/transactions";
 import {
   EIGHT_DECIMALS,
   ETH,
+  MARKET,
   SBTC,
   SIX_DECIMALS,
   addCollateral,
@@ -262,6 +263,7 @@ describe("state-v2 socialization inside a flash-loan liquidity gap", () => {
     baseSetup();
   });
 
+
   it("credits the reserve used so borrowable matches free cash minus reserve after the loan", () => {
     deposit(100_000_000n, wallet4);
     allowFlashCallback("liquidate-in-callback");
@@ -310,5 +312,37 @@ describe("state-v2 socialization inside a flash-loan liquidity gap", () => {
       freeLiquidity() - reserveBalance()
     );
     expect(borrowableBalance()).toBe(100_001_000n);
+  });
+});
+
+describe("state-v2 market-token-as-collateral guard", () => {
+  beforeEach(() => {
+    baseSetup();
+  });
+
+  it("rejects the market token in state-v1.update-collateral-settings (u117)", () => {
+    const res = simnet.callPublicFn(
+      "state-v1",
+      "update-collateral-settings",
+      [
+        Cl.contractPrincipal(deployer, MARKET),
+        Cl.uint(50_000_000),
+        Cl.uint(65_000_000),
+        Cl.uint(10_000_000),
+        Cl.uint(6),
+      ],
+      deployer
+    );
+    expect(res.result, "market token rejected by the state contract").toBeErr(Cl.uint(117));
+    const lookup = simnet.callReadOnlyFn(
+      "state-v1",
+      "get-collateral",
+      [Cl.contractPrincipal(deployer, MARKET)],
+      deployer
+    ).result as any;
+    expect(lookup.type, "no collateral entry written").toBe("none");
+
+    // A non-market collateral still updates normally.
+    setCollateralSettings(SBTC, 60_000_000, 70_000_000, 10_000_000, 8);
   });
 });

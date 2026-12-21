@@ -493,6 +493,24 @@ describe("STX as market token: native facade, liquidity and governance", () => {
   });
 
   it("no conflation with STX collateral: unregistered add-collateral fails u108 (u20007 only when max-ltv is 0); registering stx-sip010 conflates liquidity and collateral", () => {
+    if (process.env.STX_MARKET_STATE_V2 === "1") {
+      const rejected = simnet.callPublicFn(
+        "state-v1",
+        "update-collateral-settings",
+        [
+          Cl.contractPrincipal(deployer, MARKET),
+          Cl.uint(50_000_000),
+          Cl.uint(65_000_000),
+          Cl.uint(10_000_000),
+          Cl.uint(6),
+        ],
+        deployer
+      );
+      expect(rejected.result, "state-v2 rejects the market token as collateral").toBeErr(
+        Cl.uint(117)
+      );
+      return;
+    }
     // Normal configuration: STX is not a supported collateral.
     expect(
       simnet.callReadOnlyFn("state-v1", "get-collateral", [Cl.contractPrincipal(deployer, MARKET)], deployer).result
@@ -945,6 +963,7 @@ describe("STX as market token: native facade, liquidity and governance", () => {
     expect(tupleUint(bc, "new-bucket")).toBe(80_000_000n + inflow);
 
     // STX facade market reads correctly when STX itself is registered as collateral.
+    if (process.env.STX_MARKET_STATE_V2 === "1") return;
     setCollateralSettings(MARKET, 50_000_000, 65_000_000, 10_000_000, 6);
     setCaps({ collateral: { [MARKET]: 25_000_000 } });
     const stxCaps = simnet.callReadOnlyFn(

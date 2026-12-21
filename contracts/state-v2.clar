@@ -77,6 +77,7 @@
 (define-constant ERR-LIQUIDATION-PAUSE (err u114))
 (define-constant ERR-ONLY-TESTNET (err u115))
 (define-constant ERR-ASSET-CAP (err u116))
+(define-constant ERR-INVALID-COLLATERAL (err u117))
 
 ;; GOVERNANCE FUNCTIONS 
 (define-read-only (is-governance)
@@ -330,6 +331,9 @@
 (define-public (update-collateral-settings (collateral principal) (max-ltv uint) (liquidation-ltv uint) (liquidation-premium uint) (decimals uint))
   (begin
     (asserts! (is-governance) ERR-UNAUTHORIZED)
+    ;; The market token cannot also be a collateral: the shared balance would
+    ;; conflate pool liquidity with posted collateral.
+    (asserts! (not (is-eq collateral .mock-usdc)) ERR-INVALID-COLLATERAL)
     (asserts! (< max-ltv liquidation-ltv) ERR-INVALID-PARAMS)
     (asserts! (< liquidation-premium scaling-factor) ERR-INVALID-PARAMS)
     (try! (is-valid-liqLTV-and-liqPremium liquidation-ltv liquidation-premium))

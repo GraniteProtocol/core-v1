@@ -518,6 +518,24 @@ describe("STX market: sBTC collateral lifecycle", () => {
    * cap ceiling 12,000,000,100 instead of 10,000,000,100.
    */
   it("STX as collateral conflates with the STX market token: free-liquidity and collateral-cap ceiling include posted STX (why sBTC is this market's collateral)", () => {
+    if (STATE_V2) {
+      const rejected = simnet.callPublicFn(
+        "state-v1",
+        "update-collateral-settings",
+        [
+          Cl.contractPrincipal(deployer, MARKET),
+          Cl.uint(50_000_000),
+          Cl.uint(65_000_000),
+          Cl.uint(10_000_000),
+          Cl.uint(6),
+        ],
+        deployer
+      );
+      expect(rejected.result, "state-v2 rejects the market token as collateral").toBeErr(
+        Cl.uint(117)
+      );
+      return;
+    }
     deposit(100_000n * ONE_STX, wallet4); // 100_000_000_000 raw STX + 1000 dust
     setCaps({ collateral: { [MARKET]: 10_000_000 } }); // 10% collateral cap factor
     setCollateralSettings(MARKET, 50_000_000, 65_000_000, 10_000_000, 6);
