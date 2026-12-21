@@ -33,7 +33,11 @@ export default defineConfig({
       "**/.project-v2/**",
       "**/.project-devnet/**",
       ...(stateV2
-        ? ["**/tests-stx-market/state-v1-candidates.test.ts", "**/tests-stx-market/state-v1-sweep.test.ts"]
+        ? [
+            "**/tests-stx-market/state-v1-candidates.test.ts",
+            "**/tests-stx-market/state-v1-sweep.test.ts",
+            "**/tests-stx-market/state-v1-round2.test.ts",
+          ]
         : ["**/tests-stx-market/state-v2-fixes.test.ts"]),
     ],
     environment: "clarinet",
