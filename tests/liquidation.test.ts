@@ -897,7 +897,7 @@ describe("liquidation tests", () => {
     add_collateral("mock-eth", 30000000000, deployer, borrower2);
 
     borrow(39000000000, borrower1);
-    borrow(39000000000, borrower2);
+    borrow(38999999999, borrower2);
 
     // User should have 100 assets after borrow
     let userBalancePostBorrow = simnet.callReadOnlyFn(
@@ -914,7 +914,7 @@ describe("liquidation tests", () => {
       [Cl.principal(borrower2)],
       borrower1
     );
-    expect(userBalancePostBorrow.result.value.value).toBe(39000000000n);
+    expect(userBalancePostBorrow.result.value.value).toBe(38999999999n);
 
     // account health should be more than 100
     let accounthealthRes = simnet.callReadOnlyFn(

@@ -219,7 +219,8 @@ scenario("ltv-boundary", async (ctx) => {
   const { chain } = ctx;
   const borrower = await fund(ctx, "ltv-borrower", { btc: 2n * UNIT, usdc: 1_000n * USDC });
   await ctx.step("add 1 BTC", () => addCollateral(chain, borrower, BTC, UNIT));
-  await ctx.step("borrow at the live 50% limit", () => borrow(chain, borrower, 30_000n * USDC), "debt");
+  // Post-share-rounding LTV debt rounds up, so keep a dollar of headroom below the limit.
+  await ctx.step("borrow just under the live 50% limit", () => borrow(chain, borrower, 29_999n * USDC), "debt");
   // Interest has accrued since the borrow, so measure the headroom instead of assuming one dollar.
   const capacity = await borrowCapacityOf(chain, borrower.address);
   const overCapacity = capacity > 0n ? capacity + 1n * USDC : 1n * USDC;

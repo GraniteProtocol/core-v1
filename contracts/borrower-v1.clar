@@ -43,13 +43,16 @@
         (collateral-prices (try! (contract-call? .pyth-adapter-v1 prices-for verified position-collaterals)))
         (current-debt-shares (get debt-shares position))
         (debt-params (contract-call? .state-v1 get-debt-params))
-        (current-debt (contract-call? .math-v1 convert-to-debt-assets debt-params current-debt-shares true))
         (new-debt-shares (contract-call? .math-v1 convert-to-debt-shares debt-params amount true))
         (total-user-debt-shares (+ new-debt-shares (get debt-shares position)))
         (user-list (unwrap-panic (slice? (list user user user user user user user user user user) u0 (len collateral-prices))))
         (total-max-ltv (fold + (map iterate-collateral-value position-collaterals collateral-prices user-list) u0))
-        (new-current-debt (+ amount current-debt))
-        (new-current-debt-adjusted (contract-call? .math-v1 get-market-asset-value market-asset-price new-current-debt))
+        (prospective-debt-params {
+          open-interest: (+ (get open-interest debt-params) amount),
+          total-debt-shares: (+ (get total-debt-shares debt-params) new-debt-shares),
+        })
+        (prospective-debt (contract-call? .math-v1 convert-to-debt-assets prospective-debt-params total-user-debt-shares true))
+        (new-current-debt-adjusted (contract-call? .math-v1 get-market-asset-value market-asset-price prospective-debt))
       )
       (asserts! (<= new-current-debt-adjusted total-max-ltv) ERR-MAX-LTV)
       ;; Debt the share accounting cannot represent is debt no LTV check or repay can see.

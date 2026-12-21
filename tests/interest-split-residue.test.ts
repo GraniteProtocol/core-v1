@@ -607,7 +607,7 @@ describe("interest split residue", () => {
     for (const user of [borrower, borrower2]) {
       mint_token("mock-btc", 10_000_000_000_000, user);
       add_collateral("mock-btc", 10_000_000_000_000, deployer, user);
-      borrow(5_000_000_000_000, user);
+      borrow(4_999_999_000_000, user);
     }
     simnet.mineEmptyBlocks(3_000);
     accrueInterest();
