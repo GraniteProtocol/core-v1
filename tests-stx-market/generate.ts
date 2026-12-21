@@ -11,6 +11,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..");
 export const PROJECT_DIR = join(HERE, ".project");
 export const MANIFEST_PATH = join(PROJECT_DIR, "Clarinet.toml");
+export const PROJECT_V2_DIR = join(HERE, ".project-v2");
 export const DEVNET_PROJECT_DIR = join(HERE, ".project-devnet");
 export const DEVNET_MANIFEST_PATH = join(DEVNET_PROJECT_DIR, "Clarinet.toml");
 
@@ -48,11 +49,28 @@ function copyTree(src: string, dest: string, transform?: (rel: string, text: str
   }
 }
 
-function writeProject(targetDir: string): string {
+/**
+ * Publishes the state-v2 source under the `state-v1` contract name so every relative
+ * `.state-v1` reference resolves to the fixed contract without touching any logic contract.
+ */
+function swapStateToV2(manifestText: string): string {
+  return manifestText
+    .replace(
+      "[contracts.state-v1]\npath = 'contracts/state-v1.clar'",
+      "[contracts.state-v1]\npath = 'contracts/state-v2.clar'"
+    )
+    .replace(
+      "\n[contracts.state-v2]\npath = 'contracts/state-v2.clar'\nclarity_version = 3\nepoch = 3.0\n",
+      "\n"
+    );
+}
+
+function writeProject(targetDir: string, stateV2 = false): string {
   rmSync(targetDir, { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
 
-  const manifestText = readFileSync(join(REPO_ROOT, "Clarinet.toml"), "utf8") + STX_FUND_MANIFEST_ENTRY;
+  let manifestText = readFileSync(join(REPO_ROOT, "Clarinet.toml"), "utf8") + STX_FUND_MANIFEST_ENTRY;
+  if (stateV2) manifestText = swapStateToV2(manifestText);
   writeFileSync(join(targetDir, "Clarinet.toml"), manifestText);
   // Copy only the simulation settings the generated project needs. Never copy Mainnet.toml: it is
   // gitignored and holds live deployer mnemonics.
@@ -75,11 +93,16 @@ export function generateProject(): string {
   return writeProject(PROJECT_DIR);
 }
 
+export function generateProjectV2(): string {
+  return writeProject(PROJECT_V2_DIR, true);
+}
+
 export function generateDevnetProject(): string {
   return writeProject(DEVNET_PROJECT_DIR);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const manifest = generateProject();
-  console.log(`generated STX-market project: ${manifest}`);
+  const stateV2 = process.argv.includes("--state-v2");
+  const manifest = stateV2 ? generateProjectV2() : generateProject();
+  console.log(`generated ${stateV2 ? "STX-market state-v2" : "STX-market"} project: ${manifest}`);
 }

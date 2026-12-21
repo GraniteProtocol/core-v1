@@ -1,0 +1,218 @@
+// Pins for the state-v2 fixes (row b639dc59 / GRNT-3981). Runs against the generated
+// state-v2 project (`STX_MARKET_STATE_V2=1`, state-v2 source published as `.state-v1`).
+import { beforeEach, describe, expect, it } from "vitest";
+import { Cl, ClarityType, ClarityVersion } from "@stacks/transactions";
+import {
+  EIGHT_DECIMALS,
+  ETH,
+  SBTC,
+  SIX_DECIMALS,
+  addCollateral,
+  advance,
+  baseSetup,
+  borrow,
+  deployer,
+  deposit,
+  liquidate,
+  mintSbtc,
+  positionOf,
+  setCollateralSettings,
+  tryAddCollateral,
+  tryLiquidate,
+  userCollateralOf,
+  wallet1,
+  wallet4,
+  wallet5,
+  wallet8,
+} from "./helpers.ts";
+import { set_price_without_scaling } from "../tests/pyth.ts";
+import { mint_token } from "../tests/utils.ts";
+
+const ONE_STX = SIX_DECIMALS;
+const ONE_BTC = EIGHT_DECIMALS;
+
+const setPrice = (token: string, fixed8: bigint): void => {
+  void set_price_without_scaling(token, fixed8, deployer);
+};
+
+const collateralList = (user: string): string[] =>
+  (positionOf(user)?.collaterals?.value ?? []).map((c: any) => c.value);
+
+const zeroIr = (governor: string = wallet8): void => {
+  const gov = simnet.callPublicFn(
+    "state-v1",
+    "update-governance",
+    [Cl.principal(governor)],
+    deployer
+  );
+  expect(gov.result, "hand governance to the temporary IR governor").toBeOk(Cl.bool(true));
+  const ir = simnet.callPublicFn(
+    "linear-kinked-ir-v1",
+    "update-ir-params",
+    [Cl.uint(0), Cl.uint(0), Cl.uint(700_000_000_000), Cl.uint(0)],
+    governor
+  );
+  expect(ir.result, "zero all interest-rate parameters").toBeOk(Cl.bool(true));
+};
+
+const fakeTokenSource = (name: string): string => `(impl-trait .trait-sip-010.sip-010-trait)
+(define-fungible-token ${name})
+(define-public (mint (amount uint) (recipient principal)) (ft-mint? ${name} amount recipient))
+(define-public (transfer (amount uint) (sender principal) (recipient principal) (memo (optional (buff 34))))
+  (if (is-eq tx-sender sender)
+    (begin (try! (ft-transfer? ${name} amount sender recipient)) (ok true))
+    (err u4)))
+(define-read-only (get-name) (ok "${name}"))
+(define-read-only (get-symbol) (ok "${name}"))
+(define-read-only (get-decimals) (ok u8))
+(define-read-only (get-balance (account principal)) (ok (ft-get-balance ${name} account)))
+(define-read-only (get-total-supply) (ok (ft-get-supply ${name})))
+(define-read-only (get-token-uri) (ok none))
+`;
+
+const deployFakeCollateral = (name: string, price: bigint): void => {
+  const dep = simnet.deployContract(
+    name,
+    fakeTokenSource(name),
+    { clarityVersion: ClarityVersion.Clarity3 },
+    deployer
+  );
+  expect(dep.result.type, `${name} deploys`).not.toBe(ClarityType.ResponseErr);
+  setCollateralSettings(name, 50_000_000, 65_000_000, 10_000_000, 8);
+  const feed = simnet.callPublicFn(
+    "pyth-adapter-v1",
+    "update-price-feed-id",
+    [Cl.contractPrincipal(deployer, name), Cl.uint(2), Cl.uint(500)],
+    deployer
+  );
+  expect(feed.result, `${name} feed 2 registered`).toBeOk(Cl.bool(true));
+  setPrice("mock-eth", price);
+};
+
+const registerEth = (price: bigint): void => {
+  setCollateralSettings(ETH, 70_000_000, 80_000_000, 10_000_000, 8);
+  const feed = simnet.callPublicFn(
+    "pyth-adapter-v1",
+    "update-price-feed-id",
+    [Cl.contractPrincipal(deployer, ETH), Cl.uint(2), Cl.uint(500)],
+    deployer
+  );
+  expect(feed.result, "ETH feed 2 registered").toBeOk(Cl.bool(true));
+  setPrice("mock-eth", price);
+};
+
+describe("state-v2 LEV-M-01: a fully seized collateral is dropped from the position", () => {
+  beforeEach(() => {
+    baseSetup();
+  });
+
+  it("drops the zero-balance token from the list and frees the 10-collateral slot", () => {
+    const fakes = [
+      "fake-collateral-1",
+      "fake-collateral-2",
+      "fake-collateral-3",
+      "fake-collateral-4",
+      "fake-collateral-5",
+      "fake-collateral-6",
+      "fake-collateral-7",
+      "fake-collateral-8",
+    ];
+    deployFakeCollateral("fake-collateral-9", 2_000n * EIGHT_DECIMALS);
+    for (const name of fakes) deployFakeCollateral(name, 2_000n * EIGHT_DECIMALS);
+    registerEth(2_000n * EIGHT_DECIMALS);
+    zeroIr();
+
+    deposit(1_000_000n * ONE_STX, wallet4);
+    mintSbtc(1_000_000n, wallet1); // 0.01 BTC
+    mint_token(ETH, 100_000_000, wallet1); // 1 ETH
+    addCollateral(SBTC, 1_000_000n, wallet1);
+    addCollateral(ETH, 100_000_000n, wallet1);
+    for (const name of fakes) {
+      mint_token(name, 1, wallet1);
+      addCollateral(name, 1n, wallet1);
+    }
+    expect(collateralList(wallet1).length, "10 collaterals posted").toBe(10);
+
+    borrow(4_800n * ONE_STX, wallet1);
+    setPrice(SBTC, 35_000n * EIGHT_DECIMALS);
+    setPrice("mock-eth", 1_000n * EIGHT_DECIMALS);
+    advance(5);
+
+    liquidate(SBTC, wallet1, 100_000_000_000n, 1_000_000n, wallet5);
+    expect(userCollateralOf(wallet1, SBTC), "seized leg balance is zero").toBe(0n);
+    expect(collateralList(wallet1).length, "the seized token is removed from the list").toBe(9);
+    expect(collateralList(wallet1), "phantom token dropped").not.toContain(`${deployer}.mock-btc`);
+
+    // The freed slot accepts the 11th collateral now.
+    mint_token("fake-collateral-9", 1, wallet1);
+    const add = tryAddCollateral("fake-collateral-9", 1n, wallet1);
+    expect(add.result, "11th collateral fits after the phantom was dropped").toBeOk(Cl.bool(true));
+    expect(collateralList(wallet1).length).toBe(10);
+    expect(collateralList(wallet1)).toContain(`${deployer}.fake-collateral-9`);
+  });
+
+  it("after the seized token is dropped, a feed re-point on it does not break the position", () => {
+    registerEth(2_000n * EIGHT_DECIMALS);
+    zeroIr();
+    deposit(1_000_000n * ONE_STX, wallet4);
+    mintSbtc(1_000_000n, wallet1);
+    mint_token(ETH, 100_000_000, wallet1);
+    addCollateral(SBTC, 1_000_000n, wallet1);
+    addCollateral(ETH, 100_000_000n, wallet1);
+    borrow(4_800n * ONE_STX, wallet1);
+    setPrice(SBTC, 35_000n * EIGHT_DECIMALS);
+    setPrice("mock-eth", 1_000n * EIGHT_DECIMALS);
+    advance(5);
+    liquidate(SBTC, wallet1, 100_000_000_000n, 1_000_000n, wallet5);
+    expect(collateralList(wallet1), "only ETH remains").toEqual([`${deployer}.mock-eth`]);
+
+    // Re-point the seized (now unlisted) token to an unpublished feed id.
+    const feed = simnet.callPublicFn(
+      "pyth-adapter-v1",
+      "update-price-feed-id",
+      [Cl.contractPrincipal(deployer, SBTC), Cl.uint(9), Cl.uint(500)],
+      wallet8
+    );
+    expect(feed.result, "feed id re-pointed").toBeOk(Cl.bool(true));
+
+    // The remaining ETH leg is still liquidatable: the position list no longer prices sBTC.
+    const liqEth = tryLiquidate(ETH, wallet1, 1_000_000_000n, 0n, wallet5);
+    expect(liqEth.result, "ETH liquidation is unaffected by the phantom feed").toBeOk(
+      Cl.bool(true)
+    );
+  });
+
+  it("bad-debt socialization succeeds on a full seizure that empties the collateral list", () => {
+    deposit(1_000_000n * ONE_STX, wallet4);
+    const reserve = simnet.callPublicFn(
+      "state-v1",
+      "deposit-to-reserve",
+      [Cl.uint(4_000_000_000n)],
+      deployer
+    );
+    expect(reserve.result, "reserve funded").toBeOk(Cl.bool(true));
+    zeroIr();
+    mintSbtc(ONE_BTC, wallet1);
+    addCollateral(SBTC, ONE_BTC, wallet1);
+    borrow(120_000n * ONE_STX, wallet1);
+    setPrice(SBTC, 20_000n * EIGHT_DECIMALS);
+    advance(5);
+
+    const res = liquidate(SBTC, wallet1, 100_000_000_000n, ONE_BTC, wallet5);
+    expect(res.result, "bad-debt liquidation succeeds with an empty post-seizure list").toBeOk(
+      Cl.bool(true)
+    );
+    expect(positionOf(wallet1)["debt-shares"].value).toBe(0n);
+    expect(collateralList(wallet1), "the emptied list stays empty").toEqual([]);
+
+    // The read-only collateral-value view also handles the empty list now.
+    const view = simnet.callReadOnlyFn(
+      "borrower-v1",
+      "get-user-collaterals-value",
+      [Cl.principal(wallet1), Cl.list([])],
+      deployer
+    ).result as any;
+    expect(view.type, "empty-list collateral value read succeeds").toBe("ok");
+    expect(view.value.value, "no collaterals values to zero").toBe(0n);
+  });
+});

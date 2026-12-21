@@ -56,6 +56,9 @@ import { build_price_update, set_price_without_scaling } from "../tests/pyth.ts"
 
 const ONE_STX = SIX_DECIMALS;
 const ONE_BTC = EIGHT_DECIMALS;
+// The same suite runs against the state-v2 generated project (STX_MARKET_STATE_V2=1); only the
+// assertions that pinned the state-v1 stale-list bug differ there.
+const STATE_V2 = process.env.STX_MARKET_STATE_V2 === "1";
 const FLASH_LIQUIDATOR = `${deployer}.mock-liquidator-with-flash-loan`;
 
 // ---------------------------------------------------------------------------
@@ -935,10 +938,9 @@ describe("STX market: liquidation of sBTC collateral", () => {
     // LEV-M-01 (state-v1 immutable): update-liquidate-collateral-state writes back
     // the stale position collaterals list instead of the updated-collaterals input,
     // so the fully seized, zero-balance token stays in the position list.
-    expect(collateralList(wallet1), "LEV-M-01: stale list keeps the seized token").toEqual([
-      `${deployer}.mock-btc`,
-      `${deployer}.mock-eth`,
-    ]);
+    expect(collateralList(wallet1), "LEV-M-01: stale list keeps the seized token").toEqual(
+      STATE_V2 ? [`${deployer}.mock-eth`] : [`${deployer}.mock-btc`, `${deployer}.mock-eth`]
+    );
 
     const pos = positionOf(wallet1);
     // Full debt clearing under bad-debt false is arithmetically impossible:
@@ -1023,8 +1025,8 @@ describe("STX market: liquidation of sBTC collateral", () => {
     expect(soc[0]["updated-total-borrowed-amount"].value).toBe(0n);
     expect(soc[0]["burned-staking-lp-tokens"].value).toBe(0n);
 
-    // LEV-M-01: position collaterals list still names the zeroed token.
-    expect(collateralList(wallet1)).toEqual([`${deployer}.mock-btc`]);
+    // LEV-M-01: state-v1 keeps the zeroed token in the list; state-v2 drops it.
+    expect(collateralList(wallet1)).toEqual(STATE_V2 ? [] : [`${deployer}.mock-btc`]);
   });
 
   it("bad-debt with staked LP: slash burns staked LP first, then reserve, then LP total-assets", () => {
@@ -1206,9 +1208,9 @@ describe("STX market: liquidation of sBTC collateral", () => {
     expect(userCollateralOf(wallet1, SBTC)).toBe(29_239_800n);
     expect(userCollateralOf(wallet2, SBTC)).toBe(29_239_800n);
     expect(userCollateralOf(wallet3, SBTC), "bad-debt entry collateral is zeroed").toBe(0n);
-    expect(collateralList(wallet3), "LEV-M-01: stale list on the socialized position").toEqual([
-      `${deployer}.mock-btc`,
-    ]);
+    expect(collateralList(wallet3), "LEV-M-01: stale list on the socialized position").toEqual(
+      STATE_V2 ? [] : [`${deployer}.mock-btc`]
+    );
     expect(positionOf(wallet1)["debt-shares"].value).toBe(22_807_017_544n);
     expect(positionOf(wallet1)["borrowed-amount"].value).toBe(22_807_017_544n);
     expect(positionOf(wallet2)["debt-shares"].value).toBe(22_807_017_544n);

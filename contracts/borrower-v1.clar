@@ -232,9 +232,12 @@
 (define-read-only (get-user-collaterals-value (account principal) (collateral-prices (list 10 uint)))
   (match (contract-call? .state-v1 get-user-position account)
   position
-    (ok (fold + (map get-collateral-value (get collaterals position) (list
-      account account account account account account account account account account
-    ) collateral-prices) u0))
+    (if (is-eq (len (get collaterals position)) u0)
+      (ok u0)
+      (ok (fold + (map get-collateral-value (get collaterals position) (list
+        account account account account account account account account account account
+      ) collateral-prices) u0))
+    )
   ERR-NO-POSITION
 ))
 

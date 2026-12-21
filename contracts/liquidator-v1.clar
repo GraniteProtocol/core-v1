@@ -596,11 +596,14 @@
 )
 
 (define-private (get-user-total-collateral-value-and-reward (user principal) (position-collaterals (list 10 principal)) (collateral-prices (list 10 uint)))
-  (fold fold-iterate-collateral-value-and-reward 
-    (map iterate-collateral-value-and-reward position-collaterals (
-        list user user user user user user user user user user
-    ) collateral-prices) {collateral-value: u0, collateral-reward: u0}
-))
+  (if (is-eq (len position-collaterals) u0)
+    {collateral-value: u0, collateral-reward: u0}
+    (fold fold-iterate-collateral-value-and-reward
+      (map iterate-collateral-value-and-reward position-collaterals (
+          list user user user user user user user user user user
+      ) collateral-prices) {collateral-value: u0, collateral-reward: u0})
+  )
+)
 
 (define-private (is-bad-debt (current-debt uint) (collateral-value-and-reward {collateral-value: uint, collateral-reward: uint}))
   ;; if collateral_value < debt + reward, it is a bad debt
@@ -612,11 +615,14 @@
 ))
 
 (define-private (get-user-total-collateral-value (user principal) (position-collaterals (list 10 principal)) (collateral-prices (list 10 uint)))
-  (fold +
-    (map get-collateral-value position-collaterals (
-        list user user user user user user user user user user
-    ) collateral-prices) u0
-))
+  (if (is-eq (len position-collaterals) u0)
+    u0
+    (fold +
+      (map get-collateral-value position-collaterals (
+          list user user user user user user user user user user
+      ) collateral-prices) u0)
+  )
+)
 
 (define-private (ensure-non-zero-repay-amount (amount uint))
   (if (> amount u0)
