@@ -48,7 +48,7 @@
     ;; A valid zero quote (dust seizure) cannot be flash-loaned: seize directly from the mock's
     ;; own context, which is the same liquidator identity the flash-loan callback path produces.
     (if (is-eq repay-amount-tokens u0)
-      (try! (contract-call? .liquidator-v1 liquidate-collateral update .mock-btc user liquidator-repay-amount min-collateral-expected))
+      (as-contract (try! (contract-call? .liquidator-v1 liquidate-collateral update .mock-btc user liquidator-repay-amount min-collateral-expected)))
       (as-contract (try! (contract-call? .flash-loan-v1 flash-loan repay-amount-tokens callback none)))
     )
     (ok true)
