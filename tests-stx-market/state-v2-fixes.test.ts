@@ -561,3 +561,71 @@ describe("state-v2 borrow during a flash-loan liquidity gap", () => {
     );
   });
 });
+
+describe("state-v2 collateral decimals bound", () => {
+  beforeEach(() => {
+    baseSetup();
+  });
+
+  it("rejects collateral decimals above 18 (u104) and accepts 18", () => {
+    for (const decimals of [19n, 31n]) {
+      const bad = simnet.callPublicFn(
+        "state-v1",
+        "update-collateral-settings",
+        [
+          Cl.contractPrincipal(deployer, SBTC),
+          Cl.uint(50_000_000),
+          Cl.uint(65_000_000),
+          Cl.uint(10_000_000),
+          Cl.uint(decimals),
+        ],
+        deployer
+      );
+      expect(bad.result, `decimals ${decimals} rejected`).toBeErr(Cl.uint(104));
+    }
+    const after = simnet.callReadOnlyFn(
+      "state-v1",
+      "get-collateral",
+      [Cl.contractPrincipal(deployer, SBTC)],
+      deployer
+    ).result as any;
+
+    expect(after.type, "existing collateral kept").toBe(ClarityType.OptionalSome);
+    expect(after.value.value.decimals.value, "existing decimals preserved").toBe(8n);
+
+    const bad45 = simnet.callPublicFn(
+      "state-v1",
+      "update-collateral-settings",
+      [
+        Cl.contractPrincipal(deployer, SBTC),
+        Cl.uint(50_000_000),
+        Cl.uint(65_000_000),
+        Cl.uint(10_000_000),
+        Cl.uint(45),
+      ],
+      deployer
+    );
+    expect(bad45.result, "decimals 45 rejected").toBeErr(Cl.uint(104));
+
+    const ok = simnet.callPublicFn(
+      "state-v1",
+      "update-collateral-settings",
+      [
+        Cl.contractPrincipal(deployer, SBTC),
+        Cl.uint(50_000_000),
+        Cl.uint(65_000_000),
+        Cl.uint(10_000_000),
+        Cl.uint(18),
+      ],
+      deployer
+    );
+    expect(ok.result, "decimals 18 accepted").toBeOk(Cl.bool(true));
+    const updated = simnet.callReadOnlyFn(
+      "state-v1",
+      "get-collateral",
+      [Cl.contractPrincipal(deployer, SBTC)],
+      deployer
+    ).result as any;
+    expect(updated.value.value.decimals.value, "decimals updated to 18").toBe(18n);
+  });
+});

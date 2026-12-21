@@ -58,6 +58,7 @@
 (define-constant scaling-factor (contract-call? .constants-v1 get-scaling-factor))
 (define-constant SUCCESS (ok true))
 (define-constant STACKS_BLOCK_TIME (contract-call? .constants-v1 get-stacks-block-time ))
+(define-constant MAX-COLLATERAL-DECIMALS u18)
 
 ;; ERRORS
 (define-constant ERR-UNAUTHORIZED (err u100))
@@ -337,6 +338,7 @@
     (asserts! (not (is-eq collateral .mock-usdc)) ERR-INVALID-COLLATERAL)
     (asserts! (< max-ltv liquidation-ltv) ERR-INVALID-PARAMS)
     (asserts! (< liquidation-premium scaling-factor) ERR-INVALID-PARAMS)
+    (asserts! (<= decimals MAX-COLLATERAL-DECIMALS) ERR-INVALID-PARAMS)
     (try! (is-valid-liqLTV-and-liqPremium liquidation-ltv liquidation-premium))
     (map-set collaterals collateral {
       max-ltv: max-ltv,
