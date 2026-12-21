@@ -6,7 +6,7 @@ import { startDevnet, stopDevnet, type BootAttempt, type DevnetHandle } from "./
 import { loadAccounts } from "./keys.ts";
 import type { Account } from "./keys.ts";
 import { fundAccount, newAccount } from "./accounts.ts";
-import { profileSummary, setup, BTC, ETH, PROFILE, STX, type Actors } from "./setup.ts";
+import { profileSummary, setup, BTC, COLLATERALS, MARKET_UNIT, PROFILE, STX, type Actors } from "./setup.ts";
 import { createContext, type Scenario } from "./scenario.ts";
 import { happy } from "./scenarios/happy.ts";
 import { matrix } from "./scenarios/matrix.ts";
@@ -49,8 +49,9 @@ import {
 import { governanceReal, wipedUnstake } from "./scenarios/final.ts";
 
 const DEFAULT_SEED = 20_261_023;
-const USDC = 100_000_000n;
-const TOKENS = [BTC, ETH, STX];
+const USDC = MARKET_UNIT;
+const TOKENS = COLLATERALS;
+const E2E_ROOT = process.env.E2E_REPO_ROOT ?? process.cwd();
 
 function parseArgs(argv: string[]): { keep: boolean; seed: number; reportDir?: string } {
   const keep = argv.includes("--keep");
@@ -67,7 +68,7 @@ const ACTOR_NAMES: Array<EnumeratedActor> = ["lp", "safe", "max", "near", "under
 type EnumeratedActor = Exclude<keyof Actors, "deployer">;
 
 function loadDeployer(): Account {
-  const accounts = loadAccounts("settings/Devnet.toml");
+  const accounts = loadAccounts(join(E2E_ROOT, "settings/Devnet.toml"));
   const deployer = accounts.find((entry) => entry.name === "deployer");
   if (!deployer) throw new Error("missing devnet deployer account");
   return deployer;
@@ -108,12 +109,12 @@ async function executeOp(chain: Chain, actors: Actors, op: Op): Promise<void> {
     case "withdraw":
       return void (await withdraw(chain, actors.lp, BigInt(op.args.amount) * USDC));
     case "addCollateral": {
-      const token = TOKENS[op.args.token];
+      const token = TOKENS[op.args.token % TOKENS.length];
       const scale = token === STX ? 1_000_000n : 100_000_000n;
       return void (await addCollateral(chain, actor, token, BigInt(op.args.amount) * scale));
     }
     case "removeCollateral": {
-      const token = TOKENS[op.args.token];
+      const token = TOKENS[op.args.token % TOKENS.length];
       const scale = token === STX ? 1_000_000n : 100_000_000n;
       return void (await removeCollateral(chain, actor, token, BigInt(op.args.amount) * scale));
     }
@@ -168,7 +169,7 @@ async function executeOp(chain: Chain, actors: Actors, op: Op): Promise<void> {
       return void (await initiateUnstake(chain, actors.staker, BigInt(op.args.amount) * USDC));
     case "setPrice": {
       // The market token stays at $1; moving it would make the debt itself arbitrary.
-      const token = [BTC, ETH, STX][op.args.token % 3];
+      const token = TOKENS[op.args.token % TOKENS.length];
       setPrice(token, BigInt(op.args.price));
       return;
     }
@@ -225,7 +226,7 @@ async function startSession(
     try {
       const bootStarted = Date.now();
       devnet = await startDevnet(
-        { logDir: reportDir, logName, contractTimeoutMs: 180_000 },
+        { repoRoot: E2E_ROOT, logDir: reportDir, logName, contractTimeoutMs: 180_000 },
         onHandle,
       );
       const bootMs = Date.now() - bootStarted;

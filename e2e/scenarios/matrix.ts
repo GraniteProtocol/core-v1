@@ -1,6 +1,6 @@
 import { Cl, type ClarityValue } from "@stacks/transactions";
 import type { Account } from "../keys.ts";
-import type { Chain } from "../chain.ts";
+import { DEFAULT_FEE, type Chain } from "../chain.ts";
 import type { Scenario, ScenarioContext } from "../scenario.ts";
 import { newAccount, fundAccount } from "../accounts.ts";
 import {
@@ -22,8 +22,10 @@ import {
   BTC,
   ETH,
   MARKET,
+  MARKET_UNIT,
   PROFILE,
   STX,
+  STX_MARKET,
   collateralSettingsOf,
   expectedCollateralConfigs,
   lpParams,
@@ -35,9 +37,12 @@ import { borrowCapacityOf, healthOf, lpBalance, positionOf, stakedBalance, token
 import { registerProbeUser, suspendExitability } from "../invariants.ts";
 import { asBool, asOptional, asPrincipal, asTuple, asUint, okUint } from "../values.ts";
 
-const USDC = 100_000_000n;
+const USDC = MARKET_UNIT;
 const UNIT = 100_000_000n;
 const HUNDRED_PCT = 100_000_000n;
+// In the STX-market profile the market token is native STX, so the tx fee comes out of the same
+// balance; in the default profile the fee is paid in STX while the market token is a SIP-010 mock.
+const MARKET_FEE = STX_MARKET ? DEFAULT_FEE : 0n;
 const LIQUIDATION_BLOCK_GAP = 6;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -311,20 +316,23 @@ scenario("direct-liquidation", async (ctx) => {
   const ethAfter = await tokenBalance(chain, ETH, liquidator.address);
   await ctx.assert("liquidator received ETH", ethAfter > ethBefore, `${ethBefore} -> ${ethAfter}`);
 
-  // STX collateral: 10,000 STX at $2 borrows 9,000; a crash to $1 makes it liquidatable.
-  const stxBorrower = await fund(ctx, "liq-stx-borrower", { usdc: 0n });
-  await ctx.step("add 10,000 STX", () => addCollateral(chain, stxBorrower, STX, 10_000n * 1_000_000n));
-  await ctx.step("borrow 9,000 against STX", () => borrow(chain, stxBorrower, 9_000n * USDC), "debt");
-  await ctx.step(`wait ${LIQUIDATION_BLOCK_GAP} blocks`, () => chain.waitBlocks(LIQUIDATION_BLOCK_GAP));
-  setPrice(STX, 1n);
-  await ctx.step("liquidate STX collateral", () =>
-    liquidate(chain, liquidator, STX, stxBorrower.address, 100_000n * USDC), "debt",
-  );
-  await ctx.assert(
-    "STX collateral was seized",
-    (await userCollateral(chain, stxBorrower.address, STX)) < 10_000n * 1_000_000n,
-    "STX collateral unchanged",
-  );
+  // STX collateral: in the USDCX profile 10,000 STX at $2 borrows 9,000; a crash to $1 makes it
+  // liquidatable. In the STX-market profile STX is the market token, not a collateral.
+  if (!STX_MARKET) {
+    const stxBorrower = await fund(ctx, "liq-stx-borrower", { usdc: 0n });
+    await ctx.step("add 10,000 STX", () => addCollateral(chain, stxBorrower, STX, 10_000n * 1_000_000n));
+    await ctx.step("borrow 9,000 against STX", () => borrow(chain, stxBorrower, 9_000n * USDC), "debt");
+    await ctx.step(`wait ${LIQUIDATION_BLOCK_GAP} blocks`, () => chain.waitBlocks(LIQUIDATION_BLOCK_GAP));
+    setPrice(STX, 1n);
+    await ctx.step("liquidate STX collateral", () =>
+      liquidate(chain, liquidator, STX, stxBorrower.address, 100_000n * USDC), "debt",
+    );
+    await ctx.assert(
+      "STX collateral was seized",
+      (await userCollateral(chain, stxBorrower.address, STX)) < 10_000n * 1_000_000n,
+      "STX collateral unchanged",
+    );
+  }
   resetToBaseline();
 });
 
@@ -936,7 +944,9 @@ scenario("governance", async (ctx) => {
     async () => asPrincipal(await chain.read("state-v1", "get-governance")) === deployer,
   );
 
-  await ctx.assert("STX still configured", (await collateralSettingsOf(chain, STX)).maxLtv === expectedCollateralConfigs()[STX].maxLtv, "STX missing");
+  if (!STX_MARKET) {
+    await ctx.assert("STX still configured", (await collateralSettingsOf(chain, STX)).maxLtv === expectedCollateralConfigs()[STX].maxLtv, "STX missing");
+  }
 });
 
 scenario("lp-variants", async (ctx) => {
@@ -953,7 +963,8 @@ scenario("lp-variants", async (ctx) => {
   const recipientLpAfter = await lpBalance(chain, recipient.address);
   await ctx.assert(
     "deposit debits the sender and mints to the recipient",
-    senderAfter === senderBefore - 100_000n * USDC && recipientLpAfter > recipientLpBefore,
+    // The sender pays the tx fee from the native-STX market-token balance.
+    senderAfter === senderBefore - 100_000n * USDC - MARKET_FEE && recipientLpAfter > recipientLpBefore,
     `sender ${senderBefore} -> ${senderAfter}, recipient lp ${recipientLpBefore} -> ${recipientLpAfter}`,
   );
 
@@ -986,9 +997,11 @@ scenario("lp-variants", async (ctx) => {
   const paramsAfter = asTuple(await chain.read("state-v1", "get-lp-params"));
   await ctx.assert(
     "redeem pays convert-to-assets and burns the shares",
+    // The recipient sends the transaction, so its native-STX balance also carries the fee; the
+    // pool's total-assets and the payout is the full convert-to-assets figure.
     (await lpBalance(chain, recipient.address)) === sharesBefore - half &&
-      paid === expected &&
-      assetsBefore - asUint(paramsAfter["total-assets"]) === paid,
+      paid === expected - MARKET_FEE &&
+      assetsBefore - asUint(paramsAfter["total-assets"]) === expected,
     `expected ${expected}, got ${paid}, assets ${assetsBefore} -> ${asUint(paramsAfter["total-assets"])}`,
   );
   await ctx.step("redeem the remaining balance", () => redeem(chain, recipient, sharesBefore - half));
@@ -1160,7 +1173,8 @@ scenario("state-admin-reserve", async (ctx) => {
   await ctx.assert(
     "deposit-to-reserve moves tokens in and raises the reserve",
     (await reserve()) === reserveBefore + depositAmount &&
-      (await deployerBalance()) === balanceBefore - depositAmount &&
+      // The deployer sends the tx, so the native-STX market-token balance also carries the fee.
+      (await deployerBalance()) === balanceBefore - depositAmount - MARKET_FEE &&
       (await cash()) === cashBefore + depositAmount,
     `reserve ${reserveBefore} -> ${await reserve()}, cash ${cashBefore} -> ${await cash()}`,
   );
@@ -1171,7 +1185,7 @@ scenario("state-admin-reserve", async (ctx) => {
   await ctx.assert(
     "withdraw-from-reserve pays the governance and lowers the reserve",
     (await reserve()) === beforeWithdraw.reserve - withdrawAmount &&
-      (await deployerBalance()) === beforeWithdraw.balance + withdrawAmount &&
+      (await deployerBalance()) === beforeWithdraw.balance + withdrawAmount - MARKET_FEE &&
       (await cash()) === beforeWithdraw.cash - withdrawAmount,
     `reserve ${beforeWithdraw.reserve} -> ${await reserve()}`,
   );

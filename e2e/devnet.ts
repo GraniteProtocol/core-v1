@@ -195,15 +195,15 @@ async function assertNoForeignDevnet(apiUrl: string): Promise<void> {
 }
 
 /** Absolute path of a clarinet devnet chainstate directory. */
-export function workDirPath(name: string): string {
-  return join(CACHE_DIR, name);
+export function workDirPath(name: string, root = CACHE_DIR): string {
+  return join(root, name);
 }
 
-function stackDirs(): string[] {
+function stackDirs(root = CACHE_DIR): string[] {
   try {
-    return readdirSync(CACHE_DIR)
+    return readdirSync(root)
       .filter((name) => name.startsWith("stacks-devnet-"))
-      .map((name) => workDirPath(name));
+      .map((name) => workDirPath(name, root));
   } catch {
     return [];
   }
@@ -230,7 +230,8 @@ export async function startDevnet(
   await ensureDocker();
   await assertNoForeignDevnet(apiUrl);
 
-  const dirsBefore = new Set(stackDirs());
+  const cacheRoot = join(repoRoot, CACHE_DIR);
+  const dirsBefore = new Set(stackDirs(cacheRoot));
   const logFd = openSync(logPath, "w");
   // -c recomputes the deployment plan without asking to overwrite it, leaving the single `y` below
   // for clarinet's PoX continue prompt.
@@ -282,10 +283,10 @@ export async function startDevnet(
     if ((await tipHeight(apiUrl)) < 1) {
       throw new Error("devnet reports no Stacks blocks; refusing to treat it as ours");
     }
-    handle.workingDir = stackDirs().find((name) => !dirsBefore.has(name));
+    handle.workingDir = stackDirs(cacheRoot).find((name) => !dirsBefore.has(name));
     return handle;
   } catch (error) {
-    handle.workingDir ??= stackDirs().find((name) => !dirsBefore.has(name));
+    handle.workingDir ??= stackDirs(cacheRoot).find((name) => !dirsBefore.has(name));
     const containers = devnetContainerDump();
     await stopDevnet(handle);
     const reason = error instanceof Error ? error.message : String(error);
