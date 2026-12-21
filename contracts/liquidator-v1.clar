@@ -490,7 +490,8 @@
 )
 
 ;; Give the split's flooring remainder to the first bucket with interest room for
-;; it, so a remainder cannot consume LP principal backing.
+;; the whole remainder; if none can hold it, distribute it unit by unit across the
+;; buckets' remaining room so it cannot stay stranded.
 (define-private (conserve-interest-split
     (interest-part uint)
     (lp-part uint)
@@ -512,7 +513,22 @@
           {lp-part: lp-part, staked-part: (+ staked-part remainder), protocol-part: protocol-part}
           (if (>= protocol-interest (+ protocol-part remainder))
             {lp-part: lp-part, staked-part: staked-part, protocol-part: (+ protocol-part remainder)}
-            {lp-part: lp-part, staked-part: staked-part, protocol-part: protocol-part}
+            (let (
+                (lp-room (contract-call? .math-v1 safe-sub lp-interest lp-part))
+                (lp-add (if (<= remainder lp-room) remainder lp-room))
+                (after-lp (if (>= remainder lp-add) (- remainder lp-add) u0))
+                (staked-room (contract-call? .math-v1 safe-sub staked-interest staked-part))
+                (staked-add (if (<= after-lp staked-room) after-lp staked-room))
+                (after-staked (if (>= after-lp staked-add) (- after-lp staked-add) u0))
+                (protocol-room (contract-call? .math-v1 safe-sub protocol-interest protocol-part))
+                (protocol-add (if (<= after-staked protocol-room) after-staked protocol-room))
+              )
+              {
+                lp-part: (+ lp-part lp-add),
+                staked-part: (+ staked-part staked-add),
+                protocol-part: (+ protocol-part protocol-add)
+              }
+            )
           )
         )
       )
