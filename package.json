@@ -9,7 +9,10 @@
   },
   "scripts": {
     "test": "vitest run",
+    "test:stx-market": "node --experimental-strip-types tests-stx-market/generate.ts && vitest run -c vitest.stx-market.config.js",
+    "test:state-v2": "node --experimental-strip-types tests-stx-market/generate.ts --state-v2 && STX_MARKET_STATE_V2=1 vitest run -c vitest.stx-market.config.js",
     "test:e2e": "vitest run -c vitest.e2e.config.js",
+    "e2e:stx-market": "node --experimental-strip-types tests-stx-market/generate-devnet.ts && STX_MARKET_E2E=1 E2E_REPO_ROOT=\"$PWD/tests-stx-market/.project-devnet\" node --experimental-strip-types e2e/run.ts",
     "test:report": "vitest run -- --coverage --costs",
     "test:watch": "chokidar \"tests/**/*.ts\" \"contracts/**/*.clar\" -c \"npm run test:report\"",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json --noEmit"

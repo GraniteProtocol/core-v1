@@ -26,6 +26,10 @@ jobs:
         run: npm ci
       - name: "Execute unit tests"
         run: npm run test:report
+      - name: "Execute STX-market unit tests"
+        run: npm run test:stx-market
+      - name: "Execute state-v2 unit tests"
+        run: npm run test:state-v2
       - name: "Execute e2e harness tests"
         run: npm run test:e2e
       - name: "Typecheck the e2e harness"

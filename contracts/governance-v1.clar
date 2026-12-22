@@ -161,6 +161,7 @@
 (define-constant ERR-PROPOSAL-NOT-TIME-LOCKED (err u40018))
 (define-constant ERR-CANNOT-VOTE (err u40019))
 (define-constant ERR-ALREADY-GUARDIAN (err u40020))
+(define-constant ERR-INVALID-COLLATERAL (err u40021))
 
 ;; DATA VARS
 
@@ -815,6 +816,7 @@
       }) ERR-FAILED-TO-GENERATE-PROPOSAL-ID)))
     )
     (try! (create-proposal proposal-id action expires-in))
+    (asserts! (not (is-eq collateral .mock-usdc)) ERR-INVALID-COLLATERAL)
     (map-set collateral-settings-proposal-data proposal-id {
       collateral: collateral,
       max-ltv: max-ltv,

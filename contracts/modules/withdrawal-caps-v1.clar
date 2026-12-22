@@ -97,7 +97,7 @@
     (
       (time-now (try! (get-time-now)))
       (last-ts (var-get last-lp-bucket-update))
-      (total-liquidity (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-FAILED-TO-GET-BALANCE))
+      (total-liquidity (get total-assets (contract-call? .state-v1 get-lp-params)))
       (max-lp-bucket (/ (* total-liquidity (var-get lp-cap-factor)) SCALING-FACTOR))
       (current-bucket (var-get lp-bucket))
       (new-bucket-value (if (>= current-bucket max-lp-bucket) 
@@ -143,6 +143,37 @@
   )
 )
 
+(define-private (sync-debt-bucket-before-deposit (amount uint))
+  (let
+    (
+      (time-now (try! (get-time-now)))
+      (last-ts (var-get last-debt-bucket-update))
+      (pre-liquidity (contract-call? .state-v1 get-borrowable-balance))
+      (factor (var-get debt-cap-factor))
+      (pre-max (/ (* pre-liquidity factor) SCALING-FACTOR))
+      (post-max (/ (* (+ pre-liquidity amount) factor) SCALING-FACTOR))
+      (current-bucket (var-get debt-bucket))
+      (new-bucket-value (if (< current-bucket pre-max)
+          (refill-bucket-amount last-ts time-now pre-max current-bucket u0)
+          (if (>= current-bucket post-max)
+            (decay-bucket-amount last-ts time-now post-max current-bucket u0)
+            current-bucket
+          )
+        ))
+    )
+    (print {
+      old-debt-bucket-value: current-bucket,
+      new-debt-bucket-value: new-bucket-value,
+      inflow: u0,
+      sender: contract-caller,
+      action: "sync-debt-bucket"
+    })
+    (var-set debt-bucket new-bucket-value)
+    (var-set last-debt-bucket-update time-now)
+    SUCCESS
+  )
+)
+
 (define-private (sync-collateral-bucket (collateral <token-trait>) (inflow uint))
   (let
     (
@@ -175,8 +206,13 @@
 
 ;; PUBLIC FUNCTIONS
 (define-public (check-withdrawal-lp-cap (amount uint))
-  (begin 
+  (begin
     (asserts! (is-eq contract-caller LP-CONTRACT) ERR-RESTRICTED)
+    ;; Sync before state-v1 debits the withdrawal, so the debt ceiling uses the pre-withdrawal
+    ;; borrowable balance.
+    (if (is-eq (var-get debt-cap-factor) u0)
+      true
+      (try! (sync-debt-bucket u0)))
     (if (is-eq (var-get lp-cap-factor) u0)
       SUCCESS
       (begin
@@ -192,10 +228,12 @@
 (define-public (lp-deposit (amount uint))
   (begin
     (asserts! (is-eq contract-caller LP-CONTRACT) ERR-RESTRICTED)
-    ;; Sync before state-v1 credits the deposit, so the ceiling uses the pre-deposit balance.
+    ;; Sync before state-v1 credits the deposit. The LP ceiling uses pre-deposit total-assets.
+    ;; The debt sync refills the pre-deposit ceiling and decays excess toward the post-deposit
+    ;; ceiling, so a deposit reversing an LP withdrawal does not write the debt bucket down.
     (if (is-eq (var-get debt-cap-factor) u0)
       true
-      (try! (sync-debt-bucket u0)))
+      (try! (sync-debt-bucket-before-deposit amount)))
     (if (is-eq (var-get lp-cap-factor) u0)
       SUCCESS
       (sync-lp-bucket amount)
@@ -221,7 +259,8 @@
 (define-public (repay (amount uint))
   (begin
     (asserts! (or (is-eq contract-caller BORROWER-CONTRACT) (is-eq contract-caller LIQUIDATOR-CONTRACT)) ERR-RESTRICTED)
-    ;; Sync before state-v1 credits the repayment, so the ceilings use the pre-repay balance.
+    ;; Sync before state-v1 credits the repayment, so the debt ceiling uses the pre-repay
+    ;; borrowable balance and the LP ceiling follows tracked total-assets.
     (if (is-eq (var-get debt-cap-factor) u0)
       true
       (try! (sync-debt-bucket amount)))

@@ -29,6 +29,10 @@
 (define-constant ERR-MISSING-MARKET-PRICE (err u30009))
 (define-constant ERR-NON-ZERO-REPAY-AMOUNT (err u30010))
 (define-constant ERR-LIQUIDATION-NOT-ALLOWED (err u30011))
+(define-constant ERR-UNEXPECTED-BALANCE-CHANGE (err u30012))
+(define-constant ERR-INVALID-LIQUIDATION-PARAMS (err u30013))
+(define-constant MAX-U128 u340282366920938463463374607431768211455)
+(define-constant MAX-COLLATERAL-DECIMALS u18)
 
 ;; PUBLIC FUNCTIONS
 (define-public (batch-liquidate (update (buff 8192)) (collateral <token-trait>) (batch (list 20 (optional {
@@ -135,13 +139,17 @@
   )
   (let
     (
+      (decimals-check (asserts! (<= collateral-decimals MAX-COLLATERAL-DECIMALS) ERR-INVALID-LIQUIDATION-PARAMS))
       (repayment-info (try! (calculate-repayment-info debt total-collaterals-liquid-value collateral-value liquidation-discount collateral-liquid-ltv)))
       (repay-allowed (get repay-allowed repayment-info))
       ;; if the total repay amount is <= liquidator repay amount, return total repay amount
       ;; else return liquidator repay amount
       (repay-amount (if (<= repay-allowed liquidator-repay-amount) repay-allowed liquidator-repay-amount))
       (collateral-to-give (if (is-eq u0 repay-amount)
-        deposited-collateral-amount
+        (if (> debt total-collaterals-liquid-value)
+          deposited-collateral-amount
+          u0
+        )
         (try! (calc-collateral-to-give repay-amount liquidation-discount collateral-price collateral-decimals deposited-collateral-amount))
       ))
     )
@@ -155,6 +163,42 @@
 
 
 ;; PRIVATE FUNCTIONS
+
+;; A hostile collateral must not move the market token; when the collateral is the market token
+;; itself, the shared balance moves by repay-amount-tokens minus collateral-to-give.
+(define-private (assert-liquidation-deltas
+    (collateral <token-trait>)
+    (collateral-token principal)
+    (before-market-balance uint)
+    (before-collateral-balance uint)
+    (repay-amount uint)
+    (collateral-to-give uint)
+  )
+  (begin
+    (asserts!
+      (is-eq
+        (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE)
+        (if (is-eq collateral-token .mock-usdc)
+          (- (+ before-market-balance repay-amount) collateral-to-give)
+          (+ before-market-balance repay-amount)
+        )
+      )
+      ERR-UNEXPECTED-BALANCE-CHANGE
+    )
+    (asserts!
+      (is-eq
+        (+ (unwrap! (contract-call? collateral get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE) collateral-to-give)
+        (if (is-eq collateral-token .mock-usdc)
+          (+ before-collateral-balance repay-amount)
+          before-collateral-balance
+        )
+      )
+      ERR-UNEXPECTED-BALANCE-CHANGE
+    )
+    SUCCESS
+  )
+)
+
 (define-private (get-liquidate-params
   (user principal)
   (collateral <token-trait>)
@@ -271,7 +315,7 @@
         (debt-params (contract-call? .state-v1 get-debt-params))
         (paid-shares (contract-call? .math-v1 convert-to-debt-shares debt-params repay-amount false))
         (effective-borrowed-amount (if (< current-debt user-borrowed-amount) current-debt user-borrowed-amount))
-        (interest-portion (contract-call? .math-v1 calculate-interest-portions current-debt effective-borrowed-amount repay-amount))
+        (interest-portion (try! (contract-call? .math-v1 calculate-interest-portions current-debt effective-borrowed-amount repay-amount)))
         (principal-part (get principal-part interest-portion))
         (interest-part (get interest-part interest-portion))
         (total-borrowed-amount (get total-borrowed-amount position-data))
@@ -298,6 +342,8 @@
           (get new-list (contract-call? .state-v1 remove-item (get collaterals position-data) collateral-token))
           (get collaterals position-data)
         ))
+        (before-market-balance (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE))
+        (before-collateral-balance (unwrap! (contract-call? collateral get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE))
       )
       ;; Enforce minimum block gap between borrowing and liquidation
       (asserts! (>= stacks-block-height (+ (get borrowed-block position-for-block-check) MINIMUM-LIQUIDATION-BLOCK-GAP)) ERR-LIQUIDATION-NOT-ALLOWED)
@@ -320,6 +366,7 @@
         remaining-balance: remaining-collateral-balance,
         updated-collaterals: updated-collaterals-list
       }))
+      (try! (assert-liquidation-deltas collateral collateral-token before-market-balance before-collateral-balance repay-amount collateral-to-give))
       (try! (contract-call? .staking-v1 increase-lp-staked-balance effective-staked-lp-tokens))
       ;; slippage check
       (asserts! (>= collateral-to-give min-collateral-expected) ERR-SLIPPAGE)
@@ -378,37 +425,58 @@
     (liquidation-discount uint)
     (collateral-liquid-ltv uint)
   )
-  (let
-    (
-      (denominator (- SCALING-FACTOR
-        (try! (safe-div (* (+ SCALING-FACTOR liquidation-discount) collateral-liquid-ltv) SCALING-FACTOR))))
-      (total-repay-amount (try! (safe-div (* (- debt total-collaterals-liquid-value) SCALING-FACTOR) denominator)))
-      (repay-amount-without-discount (contract-call? .math-v1 divide-round-up (* collateral-value SCALING-FACTOR) (+ liquidation-discount SCALING-FACTOR)))
-      (repay-allowed-raw (if (< total-repay-amount repay-amount-without-discount) total-repay-amount repay-amount-without-discount))
-      (repay-allowed (if (< repay-allowed-raw debt) repay-allowed-raw debt))
+  (begin
+    (asserts! (< liquidation-discount SCALING-FACTOR) ERR-INVALID-LIQUIDATION-PARAMS)
+    (asserts! (<= collateral-liquid-ltv SCALING-FACTOR) ERR-INVALID-LIQUIDATION-PARAMS)
+    (asserts! (<= collateral-value (/ MAX-U128 SCALING-FACTOR)) ERR-INVALID-LIQUIDATION-PARAMS)
+    (let
+      (
+        (weighted (try! (safe-div (* (+ SCALING-FACTOR liquidation-discount) collateral-liquid-ltv) SCALING-FACTOR)))
+        (denominator (if (< weighted SCALING-FACTOR) (- SCALING-FACTOR weighted) u0))
+        (denominator-check (asserts! (> denominator u0) ERR-INVALID-LIQUIDATION-PARAMS))
+        (excess (if (>= debt total-collaterals-liquid-value)
+          (- debt total-collaterals-liquid-value)
+          u0
+        ))
+        (excess-check (asserts! (<= excess (/ MAX-U128 SCALING-FACTOR)) ERR-INVALID-LIQUIDATION-PARAMS))
+        (total-repay-amount (try! (safe-div (* excess SCALING-FACTOR) denominator)))
+        (repay-amount-without-discount (contract-call? .math-v1 divide-round-up (* collateral-value SCALING-FACTOR) (+ liquidation-discount SCALING-FACTOR)))
+        (repay-allowed-raw (if (< total-repay-amount repay-amount-without-discount) total-repay-amount repay-amount-without-discount))
+        (repay-allowed (if (< repay-allowed-raw debt) repay-allowed-raw debt))
+      )
+      (ok {
+          repay-allowed: repay-allowed,
+          repay-amount-without-discount: repay-amount-without-discount,
+          denominator: denominator,
+          total-repay-amount: total-repay-amount,
+          total-collaterals-liquid-value: total-collaterals-liquid-value,
+          collateral-value: collateral-value,
+          liquidation-discount: liquidation-discount,
+          collateral-liquid-ltv: collateral-liquid-ltv,
+          debt: debt
+        })
     )
-    (ok {
-        repay-allowed: repay-allowed, 
-        repay-amount-without-discount: repay-amount-without-discount,
-        denominator: denominator,
-        total-repay-amount: total-repay-amount,
-        total-collaterals-liquid-value: total-collaterals-liquid-value,
-        collateral-value: collateral-value,
-        liquidation-discount: liquidation-discount,
-        collateral-liquid-ltv: collateral-liquid-ltv,
-        debt: debt
-      })
 ))
 
 (define-private (calc-collateral-to-give (repay-amount uint) (liquidation-discount uint) (collateral-price uint) (collateral-decimals uint) (deposited-collateral uint))
-  (let
-    (
-      (repay-amount-with-discount (/ (* repay-amount (+ SCALING-FACTOR liquidation-discount)) SCALING-FACTOR))
-      (collateral-amount (try! (safe-div (* repay-amount-with-discount SCALING-FACTOR) collateral-price)))
-      (decimal-corrected-collateral (contract-call? .math-v1 to-fixed collateral-amount MARKET-TOKEN-DECIMALS collateral-decimals))
+  (begin
+    (asserts! (< liquidation-discount SCALING-FACTOR) ERR-INVALID-LIQUIDATION-PARAMS)
+    (asserts! (<= collateral-decimals MAX-COLLATERAL-DECIMALS) ERR-INVALID-LIQUIDATION-PARAMS)
+    (let
+      (
+        (discount-factor (+ SCALING-FACTOR liquidation-discount))
+        (repay-check (asserts! (<= repay-amount (/ MAX-U128 discount-factor)) ERR-INVALID-LIQUIDATION-PARAMS))
+        (repay-amount-with-discount (/ (* repay-amount discount-factor) SCALING-FACTOR))
+        (scale-check (asserts! (<= repay-amount-with-discount (/ MAX-U128 SCALING-FACTOR)) ERR-INVALID-LIQUIDATION-PARAMS))
+        (collateral-amount (try! (safe-div (* repay-amount-with-discount SCALING-FACTOR) collateral-price)))
+        (multiplier (if (> collateral-decimals MARKET-TOKEN-DECIMALS) (pow u10 (- collateral-decimals MARKET-TOKEN-DECIMALS)) u1))
+        (to-fixed-check (asserts! (<= collateral-amount (/ MAX-U128 multiplier)) ERR-INVALID-LIQUIDATION-PARAMS))
+        (decimal-corrected-collateral (contract-call? .math-v1 to-fixed collateral-amount MARKET-TOKEN-DECIMALS collateral-decimals))
+      )
+      (ok (if (> decimal-corrected-collateral deposited-collateral) deposited-collateral decimal-corrected-collateral))
     )
-    (ok (if (> decimal-corrected-collateral deposited-collateral) deposited-collateral decimal-corrected-collateral))
-))
+  )
+)
 
 (define-private (safe-div (x uint) (y uint))
   (begin
@@ -422,7 +490,8 @@
 )
 
 ;; Give the split's flooring remainder to the first bucket with interest room for
-;; it, so a remainder cannot consume LP principal backing.
+;; the whole remainder; if none can hold it, distribute it unit by unit across the
+;; buckets' remaining room so it cannot stay stranded.
 (define-private (conserve-interest-split
     (interest-part uint)
     (lp-part uint)
@@ -444,7 +513,22 @@
           {lp-part: lp-part, staked-part: (+ staked-part remainder), protocol-part: protocol-part}
           (if (>= protocol-interest (+ protocol-part remainder))
             {lp-part: lp-part, staked-part: staked-part, protocol-part: (+ protocol-part remainder)}
-            {lp-part: lp-part, staked-part: staked-part, protocol-part: protocol-part}
+            (let (
+                (lp-room (contract-call? .math-v1 safe-sub lp-interest lp-part))
+                (lp-add (if (<= remainder lp-room) remainder lp-room))
+                (after-lp (if (>= remainder lp-add) (- remainder lp-add) u0))
+                (staked-room (contract-call? .math-v1 safe-sub staked-interest staked-part))
+                (staked-add (if (<= after-lp staked-room) after-lp staked-room))
+                (after-staked (if (>= after-lp staked-add) (- after-lp staked-add) u0))
+                (protocol-room (contract-call? .math-v1 safe-sub protocol-interest protocol-part))
+                (protocol-add (if (<= after-staked protocol-room) after-staked protocol-room))
+              )
+              {
+                lp-part: (+ lp-part lp-add),
+                staked-part: (+ staked-part staked-add),
+                protocol-part: (+ protocol-part protocol-add)
+              }
+            )
           )
         )
       )
@@ -556,11 +640,14 @@
 )
 
 (define-private (get-user-total-collateral-value-and-reward (user principal) (position-collaterals (list 10 principal)) (collateral-prices (list 10 uint)))
-  (fold fold-iterate-collateral-value-and-reward 
-    (map iterate-collateral-value-and-reward position-collaterals (
-        list user user user user user user user user user user
-    ) collateral-prices) {collateral-value: u0, collateral-reward: u0}
-))
+  (if (is-eq (len position-collaterals) u0)
+    {collateral-value: u0, collateral-reward: u0}
+    (fold fold-iterate-collateral-value-and-reward
+      (map iterate-collateral-value-and-reward position-collaterals (
+          list user user user user user user user user user user
+      ) collateral-prices) {collateral-value: u0, collateral-reward: u0})
+  )
+)
 
 (define-private (is-bad-debt (current-debt uint) (collateral-value-and-reward {collateral-value: uint, collateral-reward: uint}))
   ;; if collateral_value < debt + reward, it is a bad debt
@@ -572,11 +659,14 @@
 ))
 
 (define-private (get-user-total-collateral-value (user principal) (position-collaterals (list 10 principal)) (collateral-prices (list 10 uint)))
-  (fold +
-    (map get-collateral-value position-collaterals (
-        list user user user user user user user user user user
-    ) collateral-prices) u0
-))
+  (if (is-eq (len position-collaterals) u0)
+    u0
+    (fold +
+      (map get-collateral-value position-collaterals (
+          list user user user user user user user user user user
+      ) collateral-prices) u0)
+  )
+)
 
 (define-private (ensure-non-zero-repay-amount (amount uint))
   (if (> amount u0)
@@ -608,7 +698,7 @@
             (staked-open-interest-val (get staked-open-interest open-interest-data))
             (total-open-interest (+ lp-open-interest-val protocol-open-interest-val staked-open-interest-val))
             (interest-portion (if (>= remaining-debt user-borrowed-amount)
-              (contract-call? .math-v1 calculate-interest-portions remaining-debt user-borrowed-amount remaining-debt)
+              (try! (contract-call? .math-v1 calculate-interest-portions remaining-debt user-borrowed-amount remaining-debt))
               {principal-part: remaining-debt, interest-part: u0}
             ))
             (principal-part (get principal-part interest-portion))

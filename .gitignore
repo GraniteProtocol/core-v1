@@ -11,3 +11,6 @@ costs-reports.json
 node_modules
 .DS_Store
 .env
+tests-stx-market/.project/
+tests-stx-market/.project-v2/
+tests-stx-market/.project-devnet/

@@ -16,6 +16,7 @@
 (define-constant ERR-NO-DEBT (err u20009))
 (define-constant ERR-NOT-TX-SENDER (err u20010))
 (define-constant ERR-ZERO-DEBT-SHARES (err u20011))
+(define-constant ERR-UNEXPECTED-BALANCE-CHANGE (err u20012))
 
 ;; CONSTANTS
 (define-constant SUCCESS (ok true))
@@ -42,13 +43,16 @@
         (collateral-prices (try! (contract-call? .pyth-adapter-v1 prices-for verified position-collaterals)))
         (current-debt-shares (get debt-shares position))
         (debt-params (contract-call? .state-v1 get-debt-params))
-        (current-debt (contract-call? .math-v1 convert-to-debt-assets debt-params current-debt-shares true))
         (new-debt-shares (contract-call? .math-v1 convert-to-debt-shares debt-params amount true))
         (total-user-debt-shares (+ new-debt-shares (get debt-shares position)))
         (user-list (unwrap-panic (slice? (list user user user user user user user user user user) u0 (len collateral-prices))))
         (total-max-ltv (fold + (map iterate-collateral-value position-collaterals collateral-prices user-list) u0))
-        (new-current-debt (+ amount current-debt))
-        (new-current-debt-adjusted (contract-call? .math-v1 get-market-asset-value market-asset-price new-current-debt))
+        (prospective-debt-params {
+          open-interest: (+ (get open-interest debt-params) amount),
+          total-debt-shares: (+ (get total-debt-shares debt-params) new-debt-shares),
+        })
+        (prospective-debt (contract-call? .math-v1 convert-to-debt-assets prospective-debt-params total-user-debt-shares true))
+        (new-current-debt-adjusted (contract-call? .math-v1 get-market-asset-value market-asset-price prospective-debt))
       )
       (asserts! (<= new-current-debt-adjusted total-max-ltv) ERR-MAX-LTV)
       ;; Debt the share accounting cannot represent is debt no LTV check or repay can see.
@@ -92,7 +96,7 @@
         (current-debt (get current-debt repay-info))
         (debt-check (asserts! (> current-debt u0) ERR-NO-DEBT))
         (effective-borrowed-amount (if (< current-debt borrowed-amount) current-debt borrowed-amount))
-        (interest-portion (contract-call? .math-v1 calculate-interest-portions current-debt effective-borrowed-amount repay-amount))
+        (interest-portion (try! (contract-call? .math-v1 calculate-interest-portions current-debt effective-borrowed-amount repay-amount)))
         (principal-part (get principal-part interest-portion))
         (interest-part (get interest-part interest-portion))
         (open-interest-without-principal (contract-call? .math-v1 safe-sub open-interest total-borrowed-amount))
@@ -197,6 +201,9 @@
         (user-balance (unwrap! (get user-balance remove-collateral-params) ERR-INSUFFICIENT-BALANCE))
         (prev-amount (get amount user-balance))
         (position (get user-position remove-collateral-params))
+        ;; Registration is validated above; snapshot the balances before any state mutation.
+        (before-market-balance (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE))
+        (before-collateral-balance (unwrap! (contract-call? collateral get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE))
         (remove-user-collateral-info (try! (remove-user-collateral user prev-amount amount collateral-token (get debt-shares position) (get collaterals position) (get borrowed-amount position) (get borrowed-block position))))
         (position-collaterals (get position-collaterals remove-user-collateral-info))
         ;; Price the market asset and the post-removal collaterals from the verified update.
@@ -212,6 +219,7 @@
 
       ;; transfer the collateral tokens to the user
       (try! (contract-call? .state-v1 transfer-to collateral user amount))
+      (try! (assert-collateral-removal-deltas collateral collateral-token before-market-balance before-collateral-balance amount))
       (print {
           collateral: collateral-token,
           amount-removed: amount,
@@ -227,13 +235,47 @@
 (define-read-only (get-user-collaterals-value (account principal) (collateral-prices (list 10 uint)))
   (match (contract-call? .state-v1 get-user-position account)
   position
-    (ok (fold + (map get-collateral-value (get collaterals position) (list
-      account account account account account account account account account account
-    ) collateral-prices) u0))
+    (if (is-eq (len (get collaterals position)) u0)
+      (ok u0)
+      (ok (fold + (map get-collateral-value (get collaterals position) (list
+        account account account account account account account account account account
+      ) collateral-prices) u0))
+    )
   ERR-NO-POSITION
 ))
 
 ;; PRIVATE FUNCTIONS
+
+;; A hostile collateral must not move the market token; when the collateral is the market token
+;; itself, the payout must lower that shared balance by exactly the amount.
+(define-private (assert-collateral-removal-deltas
+    (collateral <token-trait>)
+    (collateral-token principal)
+    (before-market-balance uint)
+    (before-collateral-balance uint)
+    (amount uint)
+  )
+  (begin
+    (asserts!
+      (is-eq
+        (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE)
+        (if (is-eq collateral-token .mock-usdc)
+          (- before-market-balance amount)
+          before-market-balance
+        )
+      )
+      ERR-UNEXPECTED-BALANCE-CHANGE
+    )
+    (asserts!
+      (is-eq
+        (+ (unwrap! (contract-call? collateral get-balance .state-v1) ERR-UNEXPECTED-BALANCE-CHANGE) amount)
+        before-collateral-balance
+      )
+      ERR-UNEXPECTED-BALANCE-CHANGE
+    )
+    SUCCESS
+  )
+)
 
 ;; A split part is subtracted from its bucket by state-v1, so it cannot exceed it.
 (define-private (clamp-to-bucket (part uint) (bucket uint))
@@ -241,7 +283,8 @@
 )
 
 ;; Give the split's flooring remainder to the first bucket with interest room for
-;; it, so a remainder cannot consume LP principal backing.
+;; the whole remainder; if none can hold it, distribute it unit by unit across the
+;; buckets' remaining room so it cannot stay stranded.
 (define-private (conserve-interest-split
     (interest-part uint)
     (lp-part uint)
@@ -263,7 +306,22 @@
           {lp-part: lp-part, staked-part: (+ staked-part remainder), protocol-part: protocol-part}
           (if (>= protocol-interest (+ protocol-part remainder))
             {lp-part: lp-part, staked-part: staked-part, protocol-part: (+ protocol-part remainder)}
-            {lp-part: lp-part, staked-part: staked-part, protocol-part: protocol-part}
+            (let (
+                (lp-room (contract-call? .math-v1 safe-sub lp-interest lp-part))
+                (lp-add (if (<= remainder lp-room) remainder lp-room))
+                (after-lp (if (>= remainder lp-add) (- remainder lp-add) u0))
+                (staked-room (contract-call? .math-v1 safe-sub staked-interest staked-part))
+                (staked-add (if (<= after-lp staked-room) after-lp staked-room))
+                (after-staked (if (>= after-lp staked-add) (- after-lp staked-add) u0))
+                (protocol-room (contract-call? .math-v1 safe-sub protocol-interest protocol-part))
+                (protocol-add (if (<= after-staked protocol-room) after-staked protocol-room))
+              )
+              {
+                lp-part: (+ lp-part lp-add),
+                staked-part: (+ staked-part staked-add),
+                protocol-part: (+ protocol-part protocol-add)
+              }
+            )
           )
         )
       )

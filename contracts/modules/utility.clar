@@ -53,7 +53,7 @@
 
 (define-read-only (get-market-withdrawal-caps (inflow uint))
   (let (
-      (lp (try! (get-lp-bucket inflow)))
+      (lp (unwrap! (get-lp-bucket inflow) ERR-FAILED-TO-GET-BALANCE))
       (debt (unwrap! (get-debt-bucket inflow) ERR-FAILED-TO-GET-DEBT-BUCKET))
     )
     (ok {lp: lp, debt: debt})
@@ -98,7 +98,7 @@
     (
       (time-now (get-time-now))
       (last-ts (contract-call? .withdrawal-caps-v1 get-last-lp-bucket-update))
-      (total-liquidity (unwrap! (contract-call? .mock-usdc get-balance .state-v1) ERR-FAILED-TO-GET-BALANCE))
+      (total-liquidity (get total-assets (contract-call? .state-v1 get-lp-params)))
       (lp-cap-factor (contract-call? .withdrawal-caps-v1 get-lp-cap-factor))
       (max-lp-bucket (/ (* total-liquidity lp-cap-factor) SCALING-FACTOR))
       (current-bucket (contract-call? .withdrawal-caps-v1 get-lp-bucket))

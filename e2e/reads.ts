@@ -1,7 +1,8 @@
 import { Cl } from "@stacks/transactions";
 import type { Chain } from "./chain.ts";
 import { convertedPrice } from "./prices.ts";
-import { collateralSettingsIfConfigured } from "./setup.ts";
+import { collateralSettingsIfConfigured, collateralSettingsOf } from "./setup.ts";
+import { MARKET, MARKET_DECIMALS } from "./profile.ts";
 import { asList, asOptional, asPrincipal, asTuple, asUint, okUint } from "./values.ts";
 
 export type Position = {
@@ -64,7 +65,7 @@ export async function healthOf(chain: Chain, user: string): Promise<Health | nul
   const totalDebtShares = asUint(debt["total-debt-shares"]);
   const currentDebt =
     totalDebtShares === 0n ? position.debtShares : ceilDiv(openInterest * position.debtShares, totalDebtShares);
-  const marketPrice = convertedPrice("mock-usdc");
+  const marketPrice = convertedPrice(MARKET);
   const currentDebtAdjusted = ceilDiv(currentDebt * marketPrice, SCALING);
 
   let totalLiquidLtv = 0n;
@@ -84,13 +85,54 @@ export async function healthOf(chain: Chain, user: string): Promise<Health | nul
       decimals = config.decimals;
     }
     const rawValue = (amount * price) / SCALING;
-    const fixedValue = decimals > 8n ? rawValue / 10n ** (decimals - 8n) : rawValue * 10n ** (8n - decimals);
+    const fixedValue =
+      decimals > MARKET_DECIMALS
+        ? rawValue / 10n ** (decimals - MARKET_DECIMALS)
+        : rawValue * 10n ** (MARKET_DECIMALS - decimals);
     totalLiquidLtv += (fixedValue * liquidationLtv) / SCALING;
     totalMaxLtv += (fixedValue * maxLtv) / SCALING;
   }
 
   const positionHealth = currentDebtAdjusted > 0n ? (totalLiquidLtv * SCALING) / currentDebtAdjusted : SCALING;
   return { positionHealth, totalLiquidLtv, totalMaxLtv, currentDebt, currentDebtAdjusted, collaterals: position.collaterals };
+}
+
+// Mirrors liquidator-v1.get-liquidation-data's repay-amount-tokens. The devnet call-read budget
+// (200k read length) rejects the on-chain read even for a single-collateral position (probed:
+// read_length 215,085), so the harness computes the same quote from live state, like healthOf.
+export async function repayAmountTokens(
+  chain: Chain,
+  user: string,
+  collateralName: string,
+  request: bigint,
+): Promise<bigint> {
+  const health = await healthOf(chain, user);
+  if (!health) throw new Error(`no position for ${user}`);
+  const debt = health.currentDebtAdjusted;
+  // get-liquidation-data treats a position as healthy unless totalLiquidLtv < debt (u30003).
+  if (debt <= health.totalLiquidLtv) throw new Error(`position is healthy: debt ${debt} <= liquid ltv ${health.totalLiquidLtv}`);
+  // get-liquidation-data prices only the position's own collaterals (u30008 otherwise).
+  if (!health.collaterals.includes(`${chain.deployer}.${collateralName}`)) {
+    throw new Error(`collateral ${collateralName} is not on the position (u30008)`);
+  }
+  // ensure-non-zero-repay-amount runs after the health and collateral checks (u30010).
+  if (request === 0n) throw new Error("zero repay amount");
+  const config = await collateralSettingsOf(chain, collateralName);
+  const amount = await userCollateral(chain, user, collateralName);
+  const price = convertedPrice(collateralName);
+  const rawValue = (amount * price) / SCALING;
+  const fixedValue =
+    config.decimals > MARKET_DECIMALS
+      ? rawValue / 10n ** (config.decimals - MARKET_DECIMALS)
+      : rawValue * 10n ** (MARKET_DECIMALS - config.decimals);
+  const denominator = SCALING - ((SCALING + config.liquidationPremium) * config.liquidationLtv) / SCALING;
+  const totalRepay = ((debt - health.totalLiquidLtv) * SCALING) / denominator;
+  const withoutDiscount = ceilDiv(fixedValue * SCALING, config.liquidationPremium + SCALING);
+  const repayAllowedRaw = totalRepay < withoutDiscount ? totalRepay : withoutDiscount;
+  const repayAllowed = repayAllowedRaw < debt ? repayAllowedRaw : debt;
+  const repayAmount = repayAllowed < request ? repayAllowed : request;
+  const repayAmountRaw = ceilDiv(repayAmount * SCALING, convertedPrice(MARKET));
+  return repayAmountRaw < health.currentDebt ? repayAmountRaw : health.currentDebt;
 }
 
 /** Remaining headroom under the maximum-LTV rule; negative once interest has eaten into it. */

@@ -13,6 +13,9 @@ import type { Account } from "./keys.ts";
 const API_URL = "http://localhost:3999";
 const NODE_URL = "http://localhost:20443";
 
+/** Default transaction fee (uSTX) the harness pays; in an STX market this comes out of the market token balance. */
+export const DEFAULT_FEE = 10_000n;
+
 export type TxResult = { txid: string; status: "success"; result?: string };
 export type TxOutcome = { ok: boolean; txid: string; status: string; repr?: string };
 
@@ -130,7 +133,7 @@ export class Chain {
           network: "testnet",
           // The default deny mode aborts any call that moves a token, which every market op does.
           postConditionMode: "allow",
-          fee: opts.fee ?? 10_000n,
+          fee: opts.fee ?? DEFAULT_FEE,
           nonce,
         });
         return tx.serializeBytes();
@@ -146,7 +149,7 @@ export class Chain {
           amount,
           senderKey: account.privateKey,
           network: "testnet",
-          fee: 10_000n,
+          fee: DEFAULT_FEE,
           nonce,
         });
         return tx.serializeBytes();

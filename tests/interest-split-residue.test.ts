@@ -137,7 +137,10 @@ const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 
 // Mirrors the helper's assignment order so a test can predict the final parts.
 const applyRemainder = (split: ReturnType<typeof splitAt>) => {
-  const { lpPart, stakedPart, protocolPart, remainder } = split;
+  const { remainder } = split;
+  let lpPart = split.lpPart;
+  let stakedPart = split.stakedPart;
+  let protocolPart = split.protocolPart;
   if (remainder === 0n) return { lpPart, stakedPart, protocolPart };
   if (split.lpInterest >= lpPart + remainder) {
     return { lpPart: lpPart + remainder, stakedPart, protocolPart };
@@ -148,6 +151,20 @@ const applyRemainder = (split: ReturnType<typeof splitAt>) => {
   if (split.protocolInterest >= protocolPart + remainder) {
     return { lpPart, stakedPart, protocolPart: protocolPart + remainder };
   }
+  // No single bucket holds the whole remainder: distribute it across remaining room.
+  let left = remainder;
+  const lpRoom = split.lpInterest > lpPart ? split.lpInterest - lpPart : 0n;
+  const lpAdd = left <= lpRoom ? left : lpRoom;
+  lpPart += lpAdd;
+  left -= lpAdd;
+  const stakedRoom = split.stakedInterest > stakedPart ? split.stakedInterest - stakedPart : 0n;
+  const stakedAdd = left <= stakedRoom ? left : stakedRoom;
+  stakedPart += stakedAdd;
+  left -= stakedAdd;
+  const protocolRoom =
+    split.protocolInterest > protocolPart ? split.protocolInterest - protocolPart : 0n;
+  const protocolAdd = left <= protocolRoom ? left : protocolRoom;
+  protocolPart += protocolAdd;
   return { lpPart, stakedPart, protocolPart };
 };
 
@@ -607,7 +624,7 @@ describe("interest split residue", () => {
     for (const user of [borrower, borrower2]) {
       mint_token("mock-btc", 10_000_000_000_000, user);
       add_collateral("mock-btc", 10_000_000_000_000, deployer, user);
-      borrow(5_000_000_000_000, user);
+      borrow(4_999_999_000_000, user);
     }
     simnet.mineEmptyBlocks(3_000);
     accrueInterest();

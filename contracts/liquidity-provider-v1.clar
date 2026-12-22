@@ -68,8 +68,8 @@
   (begin
     (asserts! (var-get initialized) ERR-NOT-INITIALIZED)
     (asserts! (> assets u0) ERR-INPUT-ZERO)
-    (try! (contract-call? .withdrawal-caps-v1 check-withdrawal-lp-cap assets))
     (try! (accrue-interest))
+    (try! (contract-call? .withdrawal-caps-v1 check-withdrawal-lp-cap assets))
     (let ((shares (contract-call? .math-v1 convert-to-shares (contract-call? .state-v1 get-lp-params) assets true)))
       (try! (contract-call? .state-v1 remove-assets contract-caller recipient assets shares))
       (print {

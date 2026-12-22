@@ -546,7 +546,7 @@ describe("linear kinked interest rate module tests", () => {
       args,
       address1
     );
-    expect(interestFactor.result).toStrictEqual(Cl.uint(1));
+    expect(interestFactor.result).toBeOk(Cl.uint(1));
   });
 });
 
@@ -623,5 +623,466 @@ describe("linear kinked interest rate window tests", () => {
         break;
       }
     }
+  });
+
+  it("compounds rt above the old Taylor guard with chunked squaring", () => {
+    // Rate 4e12 (12-fixed) over one year gives rt = 4e12, twice the old 2e12 guard.
+    const res = simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "compounded-interest",
+      [Cl.uint(4000000000000), Cl.uint(31536000)],
+      address1
+    ).result as any;
+    expect(res.type, "rt above the old guard still compounds").toBe("ok");
+    const factor = res.value.value as bigint;
+    expect(factor, "e^4 rounded by the Taylor chunks").toBeGreaterThan(54000000000000n);
+    expect(factor, "e^4 rounded by the Taylor chunks").toBeLessThan(55200000000000n);
+  });
+
+  it("compounds rt in the third branch (4e12 < rt <= 8e12)", () => {
+    const res = simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "compounded-interest",
+      [Cl.uint(6000000000000), Cl.uint(31536000)],
+      address1
+    ).result as any;
+    expect(res.type, "rt = 6e12 still compounds").toBe("ok");
+    const factor = res.value.value as bigint;
+    expect(factor, "e^6 rounded by the Taylor chunks").toBeGreaterThan(400000000000000n);
+    expect(factor, "e^6 rounded by the Taylor chunks").toBeLessThan(408000000000000n);
+  });
+
+  it("keeps adjacent rt values continuous across the chunk boundaries", () => {
+    const boundaries = [1_000_000_000_000n, 2_000_000_000_000n, 4_000_000_000_000n, 8_000_000_000_000n];
+    const read = (rate: bigint): bigint => {
+      const res = simnet.callReadOnlyFn(
+        "linear-kinked-ir-v1",
+        "compounded-interest",
+        [Cl.uint(rate), Cl.uint(31536000)],
+        address1
+      ).result as any;
+      expect(res.type, `rate ${rate} compounds`).toBe("ok");
+      return res.value.value as bigint;
+    };
+    for (const boundary of boundaries) {
+      const below = read(boundary - 1n);
+      const at = read(boundary);
+      const above = read(boundary + 1n);
+      const diffBelow = below > at ? below - at : at - below;
+      const diffAbove = above > at ? above - at : at - above;
+      expect(diffBelow * 1000n, `relative change below ${boundary} <= 0.1%`).toBeLessThanOrEqual(
+        at
+      );
+      expect(diffAbove * 1000n, `relative change above ${boundary} <= 0.1%`).toBeLessThanOrEqual(
+        at
+      );
+    }
+    const capped = read(8_000_000_000_000n);
+    expect(read(8_000_000_000_000n + 1n), "rt above the cap saturates").toBe(capped);
+    expect(capped, "saturation is e^8").toBeGreaterThan(2_950_000_000_000_000n);
+    expect(capped, "saturation is e^8").toBeLessThan(3_010_000_000_000_000n);
+  });
+
+  it("saturates instead of erroring for an extreme elapsed window", () => {
+    const res = simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "compounded-interest",
+      [Cl.uint(100000000000000), Cl.uint(3153600000)],
+      address1
+    ).result as any;
+    expect(res.type, "extreme elapsed saturates rather than bricking accrual").toBe("ok");
+    expect(res.value.value as bigint).toBeGreaterThan(2_950_000_000_000_000n);
+    expect(res.value.value as bigint).toBeLessThan(3_010_000_000_000_000n);
+  });
+
+  it("computes total interest without an intermediate overflow and errors when unrepresentable", () => {
+    const large = simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "calc-total-interest",
+      [Cl.uint(3000000000000000), Cl.uint(100000000000000000000000000n)],
+      address1
+    );
+    expect(large.result.type, "representable product avoids u128 intermediate overflow").toBe(
+      "ok"
+    );
+    expect((large.result as any).value.value as bigint).toBeGreaterThan(0n);
+
+    const largeFactor = simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "calc-total-interest",
+      [Cl.uint(340282366920938463463374607431768211455n), Cl.uint(2)],
+      address1
+    ).result as any;
+    expect(largeFactor.type, "large factor with small open interest is representable").toBe("ok");
+    expect(largeFactor.value.value as bigint).toBe(680564733841876926926749213n);
+
+    const unrepresentable = simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "calc-total-interest",
+      [Cl.uint(3000000000000000), Cl.uint(1000000000000000000000000000000000000n)],
+      address1
+    );
+    expect(unrepresentable.result, "unrepresentable total interest returns a handled error").toBeErr(
+      Cl.uint(70007)
+    );
+  });
+
+  it("utility mirror compounds past the old Taylor guard and saturates", () => {
+    const accrue = (base: bigint, elapsed: bigint) =>
+      simnet.callReadOnlyFn(
+        "linear-linked-ir-utility",
+        "accrue-interest",
+        [
+          Cl.uint(0),
+          Cl.uint(1),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(100000000),
+          Cl.uint(elapsed),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(base),
+        ],
+        address1
+      );
+    const aboveGuard = accrue(4000000000000n, 31536000n);
+    expect(aboveGuard.result.type, "utility accrues past the old Taylor guard").toBe("ok");
+    const aboveState = (aboveGuard.result as any).value.value;
+    expect(
+      aboveState["lp-open-interest"].value as bigint,
+      "utility interest accrued beyond the old guard"
+    ).toBeGreaterThan(1n);
+    const saturated = accrue(100000000000000n, 31536000n);
+    expect(saturated.result.type, "utility saturates instead of zeroing").toBe("ok");
+    expect(
+      (saturated.result as any).value.value["lp-open-interest"].value as bigint,
+      "utility saturated interest is positive"
+    ).toBeGreaterThan(1000n);
+  });
+
+  it("compounded-interest saturates when rate times elapsed would overflow", () => {
+    const extreme = simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "compounded-interest",
+      [Cl.uint(340282366920938463463374607431768211455n), Cl.uint(2)],
+      address1
+    ).result as any;
+    const atCap = simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "compounded-interest",
+      [Cl.uint(8000000000000), Cl.uint(31536000)],
+      address1
+    ).result as any;
+    expect(extreme.type, "extreme rate*elapsed saturates instead of aborting").toBe("ok");
+    expect(atCap.type).toBe("ok");
+    expect(extreme.value.value, "extreme rt lands on the saturation factor").toBe(
+      atCap.value.value
+    );
+  });
+
+  it("utility accrual rejects invalid percentages and out-of-bound IR params", () => {
+    const baseArgs = [
+      Cl.uint(0),
+      Cl.uint(1),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(100000000),
+      Cl.uint(31536000),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(0),
+    ];
+    const badPctArgs = baseArgs.slice();
+    badPctArgs[5] = Cl.uint(200000000);
+    const badPct = simnet.callReadOnlyFn(
+      "linear-linked-ir-utility",
+      "accrue-interest",
+      badPctArgs,
+      address1
+    );
+    expect(badPct.result, "reserve percentage above one-8 returns u70008").toBeErr(Cl.uint(70008));
+
+    const badParamArgs = baseArgs.slice();
+    badParamArgs[8] = Cl.uint(100000000000001);
+    const badParam = simnet.callReadOnlyFn(
+      "linear-linked-ir-utility",
+      "accrue-interest",
+      badParamArgs,
+      address1
+    );
+    expect(badParam.result, "IR slope above MAX-IR-PARAM returns u70009").toBeErr(Cl.uint(70009));
+
+    const reserveAtBoundary = baseArgs.slice();
+    reserveAtBoundary[5] = Cl.uint(100000000);
+    expect(
+      simnet.callReadOnlyFn("linear-linked-ir-utility", "accrue-interest", reserveAtBoundary, address1)
+        .result.type,
+      "reserve percentage at one-8 is accepted"
+    ).toBe("ok");
+
+    const stakingAtBoundary = baseArgs.slice();
+    stakingAtBoundary[3] = Cl.uint(100000000);
+    expect(
+      simnet.callReadOnlyFn("linear-linked-ir-utility", "accrue-interest", stakingAtBoundary, address1)
+        .result.type,
+      "staking reward percentage at one-8 is accepted"
+    ).toBe("ok");
+  });
+
+  it("v1 accrual rejects percentages above one-8 with u70008", () => {
+    const baseArgs = [
+      Cl.uint(0),
+      Cl.uint(1),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(0),
+      Cl.uint(100000000),
+    ];
+    const badStaking = baseArgs.slice();
+    badStaking[3] = Cl.uint(100000001);
+    expect(
+      simnet.callReadOnlyFn("linear-kinked-ir-v1", "accrue-interest", badStaking, address1).result,
+      "staking reward percentage above one-8 returns u70008"
+    ).toBeErr(Cl.uint(70008));
+
+    const badReserve = baseArgs.slice();
+    badReserve[5] = Cl.uint(200000000);
+    expect(
+      simnet.callReadOnlyFn("linear-kinked-ir-v1", "accrue-interest", badReserve, address1).result,
+      "protocol reserve percentage above one-8 returns u70008"
+    ).toBeErr(Cl.uint(70008));
+
+    const stakingAtBoundary = baseArgs.slice();
+    stakingAtBoundary[3] = Cl.uint(100000000);
+    expect(
+      simnet.callReadOnlyFn("linear-kinked-ir-v1", "accrue-interest", stakingAtBoundary, address1)
+        .result.type,
+      "staking reward percentage at one-8 is accepted"
+    ).toBe("ok");
+
+    const reserveAtBoundary = baseArgs.slice();
+    reserveAtBoundary[5] = Cl.uint(100000000);
+    expect(
+      simnet.callReadOnlyFn("linear-kinked-ir-v1", "accrue-interest", reserveAtBoundary, address1)
+        .result.type,
+      "protocol reserve percentage at one-8 is accepted"
+    ).toBe("ok");
+  });
+
+  it("utility clamps utilization for huge open interest and handles unrepresentable additions", () => {
+    const hugeOpen = simnet.callReadOnlyFn(
+      "linear-linked-ir-utility",
+      "accrue-interest",
+      [
+        Cl.uint(0),
+        Cl.uint(400000000000000000000000000n),
+        Cl.uint(0),
+        Cl.uint(0),
+        Cl.uint(0),
+        Cl.uint(0),
+        Cl.uint(1000000000000000000000000000n),
+        Cl.uint(31536000),
+        Cl.uint(0),
+        Cl.uint(0),
+        Cl.uint(0),
+        Cl.uint(0),
+      ],
+      address1
+    );
+    expect(hugeOpen.result.type, "huge open interest clamps utilization instead of aborting").toBe(
+      "ok"
+    );
+    expect(
+      (hugeOpen.result as any).value.value["lp-open-interest"].value as bigint,
+      "zero-rate accrual leaves open interest unchanged"
+    ).toBe(400000000000000000000000000n);
+
+    const overflowAdd = simnet.callReadOnlyFn(
+      "linear-linked-ir-utility",
+      "accrue-interest",
+      [
+        Cl.uint(0),
+        Cl.uint(340282366920938463463374607n),
+        Cl.uint(0),
+        Cl.uint(0),
+        Cl.uint(0),
+        Cl.uint(0),
+        Cl.uint(340282366920938463463374607000000000000n),
+        Cl.uint(31536000),
+        Cl.uint(0),
+        Cl.uint(0),
+        Cl.uint(999999999999),
+        Cl.uint(100000000000000),
+      ],
+      address1
+    );
+    expect(overflowAdd.result, "unrepresentable total-assets addition returns u70007").toBeErr(
+      Cl.uint(70007)
+    );
+  });
+});
+
+describe("linear kinked interest rate utilization exactness tests", () => {
+  const maxU128 = 340282366920938463463374607431768211455n;
+  const one12 = 1000000000000n;
+  const maxUtilization = 10000000000000n;
+  const threshold = maxU128 / one12;
+
+  beforeEach(() => {
+    simnet.callPublicFn(
+      "linear-kinked-ir-v1",
+      "update-ir-params",
+      [
+        Cl.uint(750000000000), // 0.75
+        Cl.uint(1500000000000), // 1.5
+        Cl.uint(700000000000), // 0.7
+        Cl.uint(5000000000), // 0.5%
+      ],
+      deployer
+    );
+  });
+
+  const utilization = (total: bigint, open: bigint) =>
+    simnet.callReadOnlyFn(
+      "linear-kinked-ir-v1",
+      "utilization-calc",
+      [Cl.uint(total), Cl.uint(open)],
+      address1
+    ).result;
+
+  it("computes utilization exactly when open interest exceeds MAX_U128 / one-12", () => {
+    expect(
+      utilization(10n ** 27n, 4n * 10n ** 26n),
+      "(1e27, 4e26) is 40%"
+    ).toStrictEqual(Cl.uint(400000000000n));
+    expect(
+      utilization(10n ** 30n, 4n * 10n ** 26n),
+      "(1e30, 4e26) is 0 with 12-digit precision truncated from 4e-4"
+    ).toStrictEqual(Cl.uint(400000000n));
+    expect(
+      utilization(10n ** 30n, 10n * 10n ** 30n),
+      "(1e30, 1e31) caps at MAX-UTILIZATION"
+    ).toStrictEqual(Cl.uint(10000000000000n));
+    expect(
+      utilization(10n ** 30n, 10n * 10n ** 30n - 1n),
+      "just below the cap is MAX-UTILIZATION - 1"
+    ).toStrictEqual(Cl.uint(9999999999999n));
+    expect(
+      utilization(maxU128, maxU128),
+      "equal max values are 100%"
+    ).toStrictEqual(Cl.uint(1000000000000n));
+    expect(
+      utilization(maxU128, maxU128 - 1n),
+      "one below max is 100% - 1 unit at 12-fixed"
+    ).toStrictEqual(Cl.uint(999999999999n));
+    expect(utilization(maxU128, threshold), "threshold value on fast path").toStrictEqual(
+      Cl.uint(0n)
+    );
+    expect(utilization(maxU128, threshold + 1n), "threshold + 1 on long-division path").toStrictEqual(
+      Cl.uint(1n)
+    );
+  });
+
+  it("matches floor(open * 10^12 / total) capped at 10^13 across a seeded spread", () => {
+    let state = 0x12345678 >>> 0;
+    const next32 = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return (t ^ (t >>> 14)) >>> 0;
+    };
+    const rand128 = () =>
+      (BigInt(next32()) << 96n) |
+      (BigInt(next32()) << 64n) |
+      (BigInt(next32()) << 32n) |
+      BigInt(next32());
+
+    const cases: Array<[bigint, bigint]> = [];
+    for (let i = 0; i < 10; i++) {
+      const total = (rand128() % maxU128) + 1n;
+      const open = rand128() % (threshold + 1n);
+      cases.push([total, open]);
+    }
+    for (let i = 0; i < 10; i++) {
+      const total = (rand128() % (maxU128 / 10n - threshold / 10n)) + threshold / 10n + 1n;
+      const upper = 10n * total - 1n;
+      const open = threshold + 1n + (rand128() % (upper - threshold));
+      cases.push([total, open]);
+    }
+    for (let i = 0; i < 10; i++) {
+      const total = (rand128() % (maxU128 / 10n)) + 1n;
+      const low = 10n * total;
+      const open = low + (rand128() % (maxU128 - low + 1n));
+      cases.push([total, open]);
+    }
+
+    expect(cases.length, "spread size").toBe(30);
+    for (const [total, open] of cases) {
+      const raw = (open * one12) / total;
+      const expected = raw > maxUtilization ? maxUtilization : raw;
+      const actual = utilization(total, open);
+      expect(actual, `total=${total} open=${open}`).toStrictEqual(Cl.uint(expected));
+    }
+  });
+
+  it("get-ir agrees at equal utilization below and above the overflow threshold", () => {
+    const rateFor = (total: bigint, open: bigint) =>
+      simnet.callReadOnlyFn(
+        "linear-kinked-ir-v1",
+        "get-ir",
+        [Cl.uint(total), Cl.uint(open)],
+        address1
+      ).result;
+
+    const big40 = rateFor(10n ** 27n, 4n * 10n ** 26n);
+    const small40 = rateFor(10n ** 18n, 4n * 10n ** 17n);
+    expect(big40, "40% utilization matches across the threshold").toStrictEqual(small40);
+    expect(big40).toBeOk(Cl.uint(305000000000n));
+
+    const bigTiny = rateFor(10n ** 30n, 4n * 10n ** 26n);
+    const smallTiny = rateFor(10n ** 18n, 4n * 10n ** 14n);
+    expect(bigTiny, "0.04% utilization matches across the threshold").toStrictEqual(smallTiny);
+    expect(bigTiny).toBeOk(Cl.uint(5300000000n));
+  });
+
+  it("utility accrue-interest computes the same rate at equal utilization for huge totals", () => {
+    const accrue = (total: bigint, open: bigint) => {
+      const res = simnet.callReadOnlyFn(
+        "linear-linked-ir-utility",
+        "accrue-interest",
+        [
+          Cl.uint(0),
+          Cl.uint(open),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(0),
+          Cl.uint(total),
+          Cl.uint(31536000),
+          Cl.uint(750000000000),
+          Cl.uint(1500000000000),
+          Cl.uint(700000000000),
+          Cl.uint(5000000000),
+        ],
+        address1
+      ).result as any;
+      expect(res.type, "accrual succeeds").toBe("ok");
+      return (res.value.value["lp-open-interest"].value as bigint) - open;
+    };
+
+    const smallDelta = accrue(10n ** 18n, 4n * 10n ** 17n);
+    const bigDelta = accrue(10n ** 27n, 4n * 10n ** 26n);
+
+    expect(smallDelta, "small accrual grows").toBeGreaterThan(0n);
+    expect(bigDelta).toBeGreaterThanOrEqual(smallDelta * 1_000_000_000n);
+    expect(bigDelta).toBeLessThanOrEqual(smallDelta * 1_000_000_000n + 999_999_999n);
   });
 });

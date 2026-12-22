@@ -1,6 +1,6 @@
 import { Cl, type ClarityValue } from "@stacks/transactions";
 import type { Account } from "../keys.ts";
-import type { Chain } from "../chain.ts";
+import { DEFAULT_FEE, type Chain } from "../chain.ts";
 import type { Scenario, ScenarioContext } from "../scenario.ts";
 import { newAccount, fundAccount } from "../accounts.ts";
 import {
@@ -22,8 +22,10 @@ import {
   BTC,
   ETH,
   MARKET,
+  MARKET_UNIT,
   PROFILE,
   STX,
+  STX_MARKET,
   collateralSettingsOf,
   expectedCollateralConfigs,
   lpParams,
@@ -31,13 +33,16 @@ import {
   setCapWindows,
 } from "../setup.ts";
 import { priceUpdate, resetToBaseline, setPrice, setPriceRaw, type PriceUpdateOptions } from "../prices.ts";
-import { borrowCapacityOf, healthOf, lpBalance, positionOf, stakedBalance, tokenBalance, totalStakedLpTokens, userCollateral } from "../reads.ts";
-import { registerProbeUser, suspendExitability } from "../invariants.ts";
+import { borrowCapacityOf, healthOf, lpBalance, positionOf, repayAmountTokens, stakedBalance, tokenBalance, totalStakedLpTokens, userCollateral } from "../reads.ts";
+import { recordDonation, registerProbeUser, suspendExitability } from "../invariants.ts";
 import { asBool, asOptional, asPrincipal, asTuple, asUint, okUint } from "../values.ts";
 
-const USDC = 100_000_000n;
+const USDC = MARKET_UNIT;
 const UNIT = 100_000_000n;
 const HUNDRED_PCT = 100_000_000n;
+// In the STX-market profile the market token is native STX, so the tx fee comes out of the same
+// balance; in the default profile the fee is paid in STX while the market token is a SIP-010 mock.
+const MARKET_FEE = STX_MARKET ? DEFAULT_FEE : 0n;
 const LIQUIDATION_BLOCK_GAP = 6;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -116,10 +121,10 @@ async function proposeAndExecute(
   await ctx.assert(`${label} took effect`, await verify(), `${label} did not change state`);
 }
 
-/** The bucket's cap: liquidity held by state-v1 times the factor. */
+/** The LP bucket's cap: tracked total-assets times the factor. */
 async function lpCapMax(chain: Chain, factor: bigint): Promise<bigint> {
-  const liquidity = await tokenBalance(chain, MARKET, stateContract(chain));
-  return (liquidity * factor) / HUNDRED_PCT;
+  const { totalAssets } = await lpParams(chain);
+  return (totalAssets * factor) / HUNDRED_PCT;
 }
 
 async function collateralCapMax(chain: Chain, token: string, factor: bigint): Promise<bigint> {
@@ -139,6 +144,26 @@ scenario("lp-withdraw-cap", async (ctx) => {
   // The windows are block-time seconds and blocks arrive every ~5s. Sample mid-window (partial
   // movement) and at the endpoint (fully decayed/refilled) so a 2x-3x rate error cannot hide.
   const bucketAfterDeposit = asUint(await chain.read("withdrawal-caps-v1", "get-lp-bucket"));
+  const donation = 500_000n * USDC;
+  const totalAssetsBeforeDonation = (await lpParams(chain)).totalAssets;
+  const rawBeforeDonation = await tokenBalance(chain, MARKET, stateContract(chain));
+  const capBeforeDonation = await lpCapMax(chain, factor);
+  await ctx.step("donate market tokens directly to state-v1", async () => {
+    await mint(chain, actors.deployer, MARKET, donation, Cl.contractPrincipal(chain.deployer, "state-v1"));
+    recordDonation(donation);
+  });
+  const rawAfterDonation = await tokenBalance(chain, MARKET, stateContract(chain));
+  await ctx.assert(
+    "the donation landed in state-v1",
+    rawAfterDonation - rawBeforeDonation === donation,
+    `raw ${rawBeforeDonation} -> ${rawAfterDonation}`,
+  );
+  await ctx.assert(
+    "the donation leaves total-assets and the LP cap ceiling unchanged",
+    (await lpParams(chain)).totalAssets === totalAssetsBeforeDonation &&
+      (await lpCapMax(chain, factor)) === capBeforeDonation,
+    `assets ${totalAssetsBeforeDonation} -> ${(await lpParams(chain)).totalAssets} cap ${capBeforeDonation} -> ${await lpCapMax(chain, factor)}`,
+  );
   await ctx.step("wait half the decay window", () => sleep(7_000));
   // The bucket only syncs inside a successful call; an aborted one rolls its sync back.
   await ctx.step("withdraw one unit to sync the bucket", () => withdraw(chain, lp, 1n));
@@ -194,7 +219,8 @@ scenario("ltv-boundary", async (ctx) => {
   const { chain } = ctx;
   const borrower = await fund(ctx, "ltv-borrower", { btc: 2n * UNIT, usdc: 1_000n * USDC });
   await ctx.step("add 1 BTC", () => addCollateral(chain, borrower, BTC, UNIT));
-  await ctx.step("borrow at the live 50% limit", () => borrow(chain, borrower, 30_000n * USDC), "debt");
+  // Post-share-rounding LTV debt rounds up, so keep a dollar of headroom below the limit.
+  await ctx.step("borrow just under the live 50% limit", () => borrow(chain, borrower, 29_999n * USDC), "debt");
   // Interest has accrued since the borrow, so measure the headroom instead of assuming one dollar.
   const capacity = await borrowCapacityOf(chain, borrower.address);
   const overCapacity = capacity > 0n ? capacity + 1n * USDC : 1n * USDC;
@@ -311,20 +337,23 @@ scenario("direct-liquidation", async (ctx) => {
   const ethAfter = await tokenBalance(chain, ETH, liquidator.address);
   await ctx.assert("liquidator received ETH", ethAfter > ethBefore, `${ethBefore} -> ${ethAfter}`);
 
-  // STX collateral: 10,000 STX at $2 borrows 9,000; a crash to $1 makes it liquidatable.
-  const stxBorrower = await fund(ctx, "liq-stx-borrower", { usdc: 0n });
-  await ctx.step("add 10,000 STX", () => addCollateral(chain, stxBorrower, STX, 10_000n * 1_000_000n));
-  await ctx.step("borrow 9,000 against STX", () => borrow(chain, stxBorrower, 9_000n * USDC), "debt");
-  await ctx.step(`wait ${LIQUIDATION_BLOCK_GAP} blocks`, () => chain.waitBlocks(LIQUIDATION_BLOCK_GAP));
-  setPrice(STX, 1n);
-  await ctx.step("liquidate STX collateral", () =>
-    liquidate(chain, liquidator, STX, stxBorrower.address, 100_000n * USDC), "debt",
-  );
-  await ctx.assert(
-    "STX collateral was seized",
-    (await userCollateral(chain, stxBorrower.address, STX)) < 10_000n * 1_000_000n,
-    "STX collateral unchanged",
-  );
+  // STX collateral: in the USDCX profile 10,000 STX at $2 borrows 9,000; a crash to $1 makes it
+  // liquidatable. In the STX-market profile STX is the market token, not a collateral.
+  if (!STX_MARKET) {
+    const stxBorrower = await fund(ctx, "liq-stx-borrower", { usdc: 0n });
+    await ctx.step("add 10,000 STX", () => addCollateral(chain, stxBorrower, STX, 10_000n * 1_000_000n));
+    await ctx.step("borrow 9,000 against STX", () => borrow(chain, stxBorrower, 9_000n * USDC), "debt");
+    await ctx.step(`wait ${LIQUIDATION_BLOCK_GAP} blocks`, () => chain.waitBlocks(LIQUIDATION_BLOCK_GAP));
+    setPrice(STX, 1n);
+    await ctx.step("liquidate STX collateral", () =>
+      liquidate(chain, liquidator, STX, stxBorrower.address, 100_000n * USDC), "debt",
+    );
+    await ctx.assert(
+      "STX collateral was seized",
+      (await userCollateral(chain, stxBorrower.address, STX)) < 10_000n * 1_000_000n,
+      "STX collateral unchanged",
+    );
+  }
   resetToBaseline();
 });
 
@@ -365,17 +394,35 @@ scenario("flash-loan-liquidation", async (ctx) => {
   await ctx.step(`wait ${LIQUIDATION_BLOCK_GAP} blocks`, () => chain.waitBlocks(LIQUIDATION_BLOCK_GAP));
   setPrice(BTC, 35_000n);
   const before = await userCollateral(chain, borrower.address, BTC);
+  const request = 100_000n * USDC;
+  const quote = await repayAmountTokens(chain, borrower.address, BTC, request);
+  const flashMock = `${chain.deployer}.mock-liquidator-with-flash-loan`;
+  const mockBefore = await tokenBalance(chain, MARKET, flashMock);
   await ctx.step("liquidate through the flash-loan callback", async () =>
     callAsDeployer(chain, actors.liquidator, "mock-liquidator-with-flash-loan", "liquidate-collateral", [
       Cl.buffer(await priceUpdate(chain)),
       Cl.principal(borrower.address),
-      Cl.uint(100_000n * USDC),
+      Cl.uint(request),
+      Cl.uint(quote),
       Cl.uint(0),
       Cl.contractPrincipal(chain.deployer, "mock-liquidator-with-flash-loan"),
     ]), "debt",
   );
   const after = await userCollateral(chain, borrower.address, BTC);
   await ctx.assert("flash-loan path seized collateral", after < before, `collateral ${before} -> ${after}`);
+  const mockAfter = await tokenBalance(chain, MARKET, flashMock);
+  const feeBps = asUint(await chain.read("flash-loan-v1", "get-fee"));
+  const fee = (quote * feeBps + 99_999_999n) / 100_000_000n;
+  const delta = mockBefore - mockAfter;
+  const expected = quote + fee;
+  const drift = delta > expected ? delta - expected : expected - delta;
+  // Tolerance sits well below one fee so a mis-sized loan (or a zero quote) still fails, while
+  // covering the interest accrued since the borrow block across the mandatory wait gap.
+  await ctx.assert(
+    "flash loan was sized from the quoted repay-amount-tokens and repaid with fee",
+    drift <= quote / 1_000_000n,
+    `mock ${mockBefore} -> ${mockAfter} (delta ${delta}), quote ${quote}, fee ${fee}, drift ${drift}`,
+  );
   resetToBaseline();
 });
 
@@ -660,6 +707,127 @@ scenario("caps", async (ctx) => {
   await ctx.step("restore live cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.caps.windows));
 });
 
+scenario("lp-cap-borrow-repay", async (ctx) => {
+  const { chain, actors } = ctx;
+  const factor = HUNDRED_PCT / 10n;
+  await ctx.step("use test cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.test.capWindows));
+  await ctx.step("set lp cap 10%", () =>
+    callAsDeployer(chain, actors.deployer, "withdrawal-caps-v1", "set-lp-cap", [Cl.uint(factor)]),
+  );
+  const lp = await fund(ctx, "cap-roundtrip-lp", { usdc: 1_500_000n * USDC });
+  await ctx.step("lp deposits 1,500,000", () => deposit(chain, lp, 1_500_000n * USDC));
+  const borrower = await fund(ctx, "cap-roundtrip-borrower", { btc: 5n * UNIT, usdc: 1_000n * USDC });
+  await ctx.step("add 5 BTC", () => addCollateral(chain, borrower, BTC, 5n * UNIT));
+  await ctx.step("wait past the cap windows", () => sleep(45_000));
+  await ctx.step("withdraw one unit to sync the LP bucket", () => withdraw(chain, lp, 1n));
+  const bucketBefore = asUint(await chain.read("withdrawal-caps-v1", "get-lp-bucket"));
+  const ceilingBefore = await lpCapMax(chain, factor);
+  await ctx.assert(
+    "LP bucket sits within one unit of the total-assets ceiling before the drain",
+    absDiff(bucketBefore, ceilingBefore) <= 1n,
+    `bucket ${bucketBefore} cap ${ceilingBefore}`,
+  );
+  const drain = ceilingBefore / 2n;
+  await ctx.step("withdraw half the ceiling to leave the LP bucket below max", () =>
+    withdraw(chain, lp, drain),
+  );
+  const drainedBucket = asUint(await chain.read("withdrawal-caps-v1", "get-lp-bucket"));
+  const ceilingAfterDrain = await lpCapMax(chain, factor);
+  await ctx.assert(
+    "the LP bucket sits below the total-assets ceiling after the drain",
+    drainedBucket < ceilingAfterDrain,
+    `bucket ${drainedBucket} cap ${ceilingAfterDrain}`,
+  );
+  await ctx.step("borrower borrows 100,000", () => borrow(chain, borrower, 100_000n * USDC), "debt");
+  await ctx.step("wait past the refill window", () => sleep(45_000));
+  await ctx.step("repay the loan in full", () => repay(chain, borrower, 10n ** 30n), "debt");
+  const bucketAfter = asUint(await chain.read("withdrawal-caps-v1", "get-lp-bucket"));
+  const ceilingAfter = await lpCapMax(chain, factor);
+  await ctx.assert(
+    "borrow and repay refill the LP bucket to the tracked total-assets ceiling",
+    absDiff(bucketAfter, ceilingAfter) <= 1n,
+    `bucket ${bucketAfter} cap ${ceilingAfter}`,
+  );
+  const probe = bucketAfter / 2n;
+  await ctx.step("withdraw half the ceiling honestly", () => withdraw(chain, lp, probe));
+  await ctx.step("deposit the probe back", () => deposit(chain, lp, probe));
+  await ctx.step("restore the live LP cap", () =>
+    callAsDeployer(chain, actors.deployer, "withdrawal-caps-v1", "set-lp-cap", [Cl.uint(PROFILE.caps.lp)]),
+  );
+  await ctx.step("restore live cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.caps.windows));
+});
+
+scenario("debt-cap-lp-round-trip", async (ctx) => {
+  const { chain, actors } = ctx;
+  const roundTrip = 150_000n * USDC;
+  await ctx.step("use test cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.test.capWindows));
+  const factor = asUint(await chain.read("withdrawal-caps-v1", "get-debt-cap-factor"));
+  const lp = await fund(ctx, "debt-roundtrip-lp", { usdc: 200_000n * USDC });
+  await ctx.step("lp deposits 200,000", () => deposit(chain, lp, 200_000n * USDC));
+  const borrower = await fund(ctx, "debt-roundtrip-borrower", { btc: 60n * UNIT, usdc: 1_000n * USDC });
+  await ctx.step("add 60 BTC", () => addCollateral(chain, borrower, BTC, 60n * UNIT));
+  await ctx.step("wait past the cap windows", () => sleep(45_000));
+  await ctx.step("lp deposits one unit to sync the debt bucket", () => deposit(chain, lp, 1n));
+  const borrowableBefore = asUint(await chain.read("state-v1", "get-borrowable-balance"));
+  const honestCeiling = (borrowableBefore * factor) / HUNDRED_PCT;
+  const bucketBefore = asUint(await chain.read("withdrawal-caps-v1", "get-debt-bucket"));
+  await ctx.assert(
+    "the debt bucket starts within one unit of the borrowable ceiling",
+    absDiff(bucketBefore, honestCeiling) <= 1n,
+    `bucket ${bucketBefore} ceiling ${honestCeiling}`,
+  );
+  await ctx.step("lp withdraws the round-trip amount", () => withdraw(chain, lp, roundTrip));
+  await ctx.step("lp deposits the round-trip amount back", () => deposit(chain, lp, roundTrip));
+  let debtBucket = asUint(await chain.read("withdrawal-caps-v1", "get-debt-bucket"));
+  await ctx.assert(
+    "a fast withdraw and deposit leave the debt bucket on the ceiling within one unit",
+    absDiff(debtBucket, honestCeiling) <= 1n,
+    `bucket ${debtBucket} ceiling ${honestCeiling}`,
+  );
+  await ctx.step("lp withdraws the round-trip amount again", () => withdraw(chain, lp, roundTrip));
+  await ctx.step("wait past the decay window", () => sleep(25_000));
+  await ctx.step("lp deposits the round-trip amount after the delay", () => deposit(chain, lp, roundTrip));
+  debtBucket = asUint(await chain.read("withdrawal-caps-v1", "get-debt-bucket"));
+  await ctx.assert(
+    "a delayed withdraw and deposit leave the debt bucket on the ceiling within one unit",
+    absDiff(debtBucket, honestCeiling) <= 1n,
+    `bucket ${debtBucket} ceiling ${honestCeiling}`,
+  );
+  const probeBorrow = 5_000n * USDC;
+  await ctx.step("borrower borrows 5,000 to drop below the ceiling", () => borrow(chain, borrower, probeBorrow), "debt");
+  const borrowableAfterBorrow = asUint(await chain.read("state-v1", "get-borrowable-balance"));
+  const postBorrowCeiling = (borrowableAfterBorrow * factor) / HUNDRED_PCT;
+  await ctx.step("wait for elapsed refill time", () => sleep(3_000));
+  await ctx.step("lp withdraws the round-trip amount from the below-ceiling bucket", () =>
+    withdraw(chain, lp, roundTrip),
+  );
+  await ctx.step("wait past the decay window again", () => sleep(25_000));
+  await ctx.step("lp deposits the round-trip amount after the delayed withdraw", () =>
+    deposit(chain, lp, roundTrip),
+  );
+  debtBucket = asUint(await chain.read("withdrawal-caps-v1", "get-debt-bucket"));
+  await ctx.assert(
+    "delayed round trip from a below-ceiling debt bucket, exercising the pre-withdraw debt sync and post-deposit ceiling, lands within one unit of the post-borrow ceiling",
+    absDiff(debtBucket, postBorrowCeiling) <= 1n,
+    `bucket ${debtBucket} ceiling ${postBorrowCeiling}`,
+  );
+  const writtenDown = postBorrowCeiling - (roundTrip * factor) / HUNDRED_PCT;
+  const victimBorrow = (writtenDown + postBorrowCeiling) / 2n;
+  const capacity = await borrowCapacityOf(chain, borrower.address);
+  await ctx.assert(
+    "victim borrow fits capacity",
+    capacity >= victimBorrow,
+    `borrow ${victimBorrow} capacity ${capacity}`,
+  );
+  await ctx.step(
+    "honest borrow above the would-be written-down ceiling succeeds",
+    () => borrow(chain, borrower, victimBorrow),
+    "debt",
+  );
+  await ctx.step("repay the loan in full", () => repay(chain, borrower, 10n ** 30n), "debt");
+  await ctx.step("restore live cap windows", () => setCapWindows(chain, actors.deployer, PROFILE.caps.windows));
+});
+
 scenario("bad-debt-socialization", async (ctx) => {
   const { chain, actors } = ctx;
   const borrower = await fund(ctx, "baddebt-borrower", { btc: 2n * UNIT });
@@ -936,7 +1104,9 @@ scenario("governance", async (ctx) => {
     async () => asPrincipal(await chain.read("state-v1", "get-governance")) === deployer,
   );
 
-  await ctx.assert("STX still configured", (await collateralSettingsOf(chain, STX)).maxLtv === expectedCollateralConfigs()[STX].maxLtv, "STX missing");
+  if (!STX_MARKET) {
+    await ctx.assert("STX still configured", (await collateralSettingsOf(chain, STX)).maxLtv === expectedCollateralConfigs()[STX].maxLtv, "STX missing");
+  }
 });
 
 scenario("lp-variants", async (ctx) => {
@@ -953,7 +1123,8 @@ scenario("lp-variants", async (ctx) => {
   const recipientLpAfter = await lpBalance(chain, recipient.address);
   await ctx.assert(
     "deposit debits the sender and mints to the recipient",
-    senderAfter === senderBefore - 100_000n * USDC && recipientLpAfter > recipientLpBefore,
+    // The sender pays the tx fee from the native-STX market-token balance.
+    senderAfter === senderBefore - 100_000n * USDC - MARKET_FEE && recipientLpAfter > recipientLpBefore,
     `sender ${senderBefore} -> ${senderAfter}, recipient lp ${recipientLpBefore} -> ${recipientLpAfter}`,
   );
 
@@ -986,9 +1157,11 @@ scenario("lp-variants", async (ctx) => {
   const paramsAfter = asTuple(await chain.read("state-v1", "get-lp-params"));
   await ctx.assert(
     "redeem pays convert-to-assets and burns the shares",
+    // The recipient sends the transaction, so its native-STX balance also carries the fee; the
+    // pool's total-assets and the payout is the full convert-to-assets figure.
     (await lpBalance(chain, recipient.address)) === sharesBefore - half &&
-      paid === expected &&
-      assetsBefore - asUint(paramsAfter["total-assets"]) === paid,
+      paid === expected - MARKET_FEE &&
+      assetsBefore - asUint(paramsAfter["total-assets"]) === expected,
     `expected ${expected}, got ${paid}, assets ${assetsBefore} -> ${asUint(paramsAfter["total-assets"])}`,
   );
   await ctx.step("redeem the remaining balance", () => redeem(chain, recipient, sharesBefore - half));
@@ -1160,7 +1333,8 @@ scenario("state-admin-reserve", async (ctx) => {
   await ctx.assert(
     "deposit-to-reserve moves tokens in and raises the reserve",
     (await reserve()) === reserveBefore + depositAmount &&
-      (await deployerBalance()) === balanceBefore - depositAmount &&
+      // The deployer sends the tx, so the native-STX market-token balance also carries the fee.
+      (await deployerBalance()) === balanceBefore - depositAmount - MARKET_FEE &&
       (await cash()) === cashBefore + depositAmount,
     `reserve ${reserveBefore} -> ${await reserve()}, cash ${cashBefore} -> ${await cash()}`,
   );
@@ -1171,7 +1345,7 @@ scenario("state-admin-reserve", async (ctx) => {
   await ctx.assert(
     "withdraw-from-reserve pays the governance and lowers the reserve",
     (await reserve()) === beforeWithdraw.reserve - withdrawAmount &&
-      (await deployerBalance()) === beforeWithdraw.balance + withdrawAmount &&
+      (await deployerBalance()) === beforeWithdraw.balance + withdrawAmount - MARKET_FEE &&
       (await cash()) === beforeWithdraw.cash - withdrawAmount,
     `reserve ${beforeWithdraw.reserve} -> ${await reserve()}`,
   );

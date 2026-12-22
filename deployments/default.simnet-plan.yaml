@@ -154,6 +154,11 @@ plan:
       path: contracts/test/mock-flash-loan-callback.clar
       clarity-version: 3
     - transaction-type: emulated-contract-publish
+      contract-name: state-v2
+      emulated-sender: ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM
+      path: contracts/state-v2.clar
+      clarity-version: 3
+    - transaction-type: emulated-contract-publish
       contract-name: stx-claim
       emulated-sender: ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM
       path: contracts/stx-claim.clar
